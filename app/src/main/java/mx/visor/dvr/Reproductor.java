@@ -1,5 +1,6 @@
 package mx.visor.dvr;
 
+import android.content.SharedPreferences;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -9,6 +10,8 @@ import android.os.Looper;
 import android.view.Surface;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Recibe un canal y lo dibuja en una superficie con el decodificador del equipo. Reintenta solo. */
 class Reproductor implements Runnable, Rtsp.Salida {
@@ -38,6 +41,9 @@ class Reproductor implements Runnable, Rtsp.Salida {
     private volatile String ultima = "", tardo = "";
 
     /** En que paso va, para mostrarlo cuando no hay imagen. */
+    /** Si alguna vez llego video, aunque no se haya podido mostrar. */
+    volatile boolean llego;
+
     String diagnostico() {
         Rtsp r = rtsp;
         return (hd ? "HD " : "SD ") + (onvif ? "ONVIF " : "") + (r == null ? "Sin iniciar" : r.diagnostico())
@@ -124,23 +130,34 @@ class Reproductor implements Runnable, Rtsp.Salida {
         c.release();
     }
 
-    @Override public void formato(boolean h265, byte[] csd0, byte[] csd1, int w, int h) throws IOException {
+    /** Preferencias donde se recuerda si el decodificador de hardware de este equipo sirve. */
+    static SharedPreferences memoria;
+    private String mime;
+    private byte[] csd0, csd1;
+    private int ancho, alto;
+    private boolean enSoftware;
+    // Cuadros desde el ultimo completo, para no perderlos si hay que cambiar de decodificador
+    private final List<byte[]> grupo = new ArrayList<byte[]>();
+    private final List<Long> tiempos = new ArrayList<Long>();
+
+    @Override public void formato(boolean h265, byte[] c0, byte[] c1, int w, int h) throws IOException {
         soltar();
-        String mime = h265 ? "video/hevc" : "video/avc";
-        if (!porSoftware) {
-            try { crear(MediaCodec.createDecoderByType(mime), mime, csd0, csd1, w, h); }
+        mime = h265 ? "video/hevc" : "video/avc";
+        csd0 = c0; csd1 = c1; ancho = w; alto = h;
+        grupo.clear();
+        tiempos.clear();
+        abrirCodec(porSoftware || memoria.getBoolean("hwmal " + mime, false));
+        medir(w, h);
+    }
+
+    private void abrirCodec(boolean software) throws IOException {
+        if (software) conSoftware();
+        if (codec == null) {
+            enSoftware = false;
+            try { crear(MediaCodec.createDecoderByType(mime), mime, csd0, csd1, ancho, alto); }
             catch (Exception e) { soltar(); }
         }
-        if (codec == null) { // sin decodificador de hardware libre: se usa el de software
-            for (MediaCodecInfo i : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-                String n = i.getName().toLowerCase();
-                if (i.isEncoder() || !(n.startsWith("c2.android.") || n.startsWith("omx.google."))) continue;
-                for (String t : i.getSupportedTypes())
-                    if (codec == null && t.equalsIgnoreCase(mime))
-                        try { crear(MediaCodec.createByCodecName(i.getName()), mime, csd0, csd1, w, h); }
-                        catch (Exception e) { soltar(); }
-            }
-        }
+        if (codec == null && !software) conSoftware();
         if (codec == null) {
             fallo = "Este equipo no puede decodificar más cámaras a la vez";
             porSoftware = false;
@@ -149,8 +166,28 @@ class Reproductor implements Runnable, Rtsp.Salida {
         esperaClave = true;
         entradas = salidas = saltados = 0;
         arranque = System.nanoTime();
-        decodificador = codec.getName() + " " + w + "x" + h;
-        medir(w, h);
+        decodificador = codec.getName() + " " + ancho + "x" + alto;
+    }
+
+    private void conSoftware() {
+        for (MediaCodecInfo i : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            String n = i.getName().toLowerCase();
+            if (i.isEncoder() || !(n.startsWith("c2.android.") || n.startsWith("omx.google."))) continue;
+            for (String t : i.getSupportedTypes())
+                if (codec == null && t.equalsIgnoreCase(mime))
+                    try { crear(MediaCodec.createByCodecName(i.getName()), mime, csd0, csd1, ancho, alto); enSoftware = true; }
+                    catch (Exception e) { soltar(); }
+        }
+    }
+
+    /** El hardware no entrega imagen: sigue por software sin volver a conectar. */
+    private void cambiarASoftware() throws IOException {
+        if (salidas == 0 && !memoria.getBoolean("hwbien " + mime, false))
+            memoria.edit().putBoolean("hwmal " + mime, true).apply(); // la proxima vez, directo por software
+        porSoftware = true;
+        soltar();
+        abrirCodec(true);
+        for (int i = 0; i < grupo.size() && !fin; i++) meter(grupo.get(i), tiempos.get(i), i == 0);
     }
 
     private void crear(MediaCodec c, String mime, byte[] csd0, byte[] csd1, int w, int h) {
@@ -168,9 +205,29 @@ class Reproductor implements Runnable, Rtsp.Salida {
     }
 
     @Override public void cuadro(byte[] b, int n, long us, boolean clave) throws IOException {
+        llego = true;
         if (fin) throw new IOException("fin");
-        if (salidas == 0 && entradas > 40 && System.nanoTime() - arranque > 15000000000L)
-            throw new IllegalStateException("no entregó imagen");
+        if (salidas > 0) { grupo.clear(); tiempos.clear(); }
+        else {
+            if (clave || grupo.size() > 300) { grupo.clear(); tiempos.clear(); }
+            if (clave || !grupo.isEmpty()) { grupo.add(b); tiempos.add(us); }
+        }
+        double s = (System.nanoTime() - arranque) / 1e9;
+        if (enSoftware) {
+            if (salidas == 0 && entradas > 40 && s > 15) throw new IllegalStateException("no entregó imagen");
+            meter(b, us, clave);
+            return;
+        }
+        try {
+            meter(b, us, clave);
+            if (salidas > 0 || entradas < 20 || s < 1.5) return;
+        } catch (IllegalStateException e) { // el sistema le quito el decodificador
+            if (fin) throw new IOException("fin");
+        }
+        cambiarASoftware();
+    }
+
+    private void meter(byte[] b, long us, boolean clave) {
         if (esperaClave && !clave) { saltados++; sacar(); return; }
         int i = -1;
         for (int k = 0; k < 20 && i < 0 && !fin; k++) {
@@ -180,13 +237,13 @@ class Reproductor implements Runnable, Rtsp.Salida {
         if (i < 0) { esperaClave = true; return; } // va atrasado: saltar al siguiente cuadro completo
         ByteBuffer e = codec.getInputBuffer(i);
         e.clear();
-        if (n > e.capacity()) {
+        if (b.length > e.capacity()) {
             codec.queueInputBuffer(i, 0, 0, us, 0);
             esperaClave = true;
             return;
         }
-        e.put(b, 0, n);
-        codec.queueInputBuffer(i, 0, n, us, clave ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
+        e.put(b);
+        codec.queueInputBuffer(i, 0, b.length, us, clave ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
         esperaClave = false;
         entradas++;
         sacar();
@@ -198,7 +255,8 @@ class Reproductor implements Runnable, Rtsp.Salida {
             int i = codec.dequeueOutputBuffer(d, 0);
             if (i >= 0) {
                 codec.releaseOutputBuffer(i, true);
-                salidas++;
+                if (salidas++ == 0 && !enSoftware && !memoria.getBoolean("hwbien " + mime, false))
+                    memoria.edit().putBoolean("hwbien " + mime, true).remove("hwmal " + mime).apply();
                 if (tardo.isEmpty()) tardo = String.format(", imagen en %.1f s (%.1f s hasta el primer cuadro completo)",
                     (System.nanoTime() - nacimiento) / 1e9, (arranque - nacimiento) / 1e9);
                 if (!vivo) { vivo = true; decir(VIVO, ""); }

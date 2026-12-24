@@ -40,6 +40,9 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
 
     String diagnostico() { return superficie == null ? "Preparando la pantalla" : actual == null ? "Sin iniciar" : actual.diagnostico(); }
 
+    /** El DVR ya mando video de este canal, aunque no se haya podido mostrar. */
+    boolean conVideo() { return estado == Reproductor.VIVO || huboImagen || (actual != null && actual.llego); }
+
     String informe() {
         return "Canal " + canal + ": " + (estado == Reproductor.VIVO ? "con imagen" : mensaje.getText()) + "\n" + diagnostico();
     }
@@ -97,7 +100,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
     /** Si tarda en aparecer la imagen, muestra en que paso va. */
     private void vigilar() {
         removeCallbacks(reloj);
-        if (activa) postDelayed(reloj, 5000);
+        if (activa) postDelayed(reloj, 10000);
     }
 
     void revisar(boolean reiniciar) {

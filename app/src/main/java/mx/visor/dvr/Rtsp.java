@@ -177,6 +177,27 @@ class Rtsp {
         } finally { cerrar(); }
     }
 
+    private boolean soloProbar;
+
+    /** Si el canal manda video de verdad. Espera pocos segundos. */
+    boolean tieneVideo(int canal) {
+        soloProbar = true;
+        Thread limite = new Thread() {
+            @Override public void run() {
+                try { Thread.sleep(6000); cerrar(); } catch (InterruptedException e) { /* ya termino */ }
+            }
+        };
+        limite.start();
+        try {
+            reproducir(canal, false, false, new Salida() {
+                @Override public void formato(boolean h, byte[] a, byte[] b, int w, int al) { }
+                @Override public void cuadro(byte[] d, int n, long us, boolean k) { }
+            });
+        } catch (IOException e) { /* sin video */ }
+        limite.interrupt();
+        return paquetes >= 3;
+    }
+
     /** Reproduce hasta que se cierre o falle. */
     void reproducir(int canal, boolean hd, boolean onvif, Salida destino) throws IOException {
         salida = destino;
@@ -212,6 +233,7 @@ class Rtsp {
             etapa = "Recibiendo";
             while (!fin) {
                 r = leer();
+                if (soloProbar && paquetes >= 3) break;
                 if (r != null && r.codigo == 401) { // el DVR renovo el nonce
                     String n = Dvr.elegir(r.todas("WWW-Authenticate"));
                     if (n != null) { reto = n; cuentaNonce = 0; }

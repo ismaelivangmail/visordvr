@@ -14,6 +14,7 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,6 +22,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -49,6 +51,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class Principal extends Activity {
     private static final int FONDO = 0xFF12161A, PANEL = 0xFF1B2126, LINEA = 0xFF3A454D, TEXTO = 0xFFE8ECEE,
@@ -81,6 +84,7 @@ public class Principal extends Activity {
         super.onCreate(b);
         vigilar();
         ajustes = new Ajustes(this);
+        Reproductor.memoria = ajustes.p;
         dp = getResources().getDisplayMetrics().density;
         UiModeManager m = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
         tele = m.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
@@ -405,7 +409,13 @@ public class Principal extends Activity {
         barra.setPadding(px(14), px(4), px(6), px(4));
         titulo = texto("Cámaras", 17, TEXTO);
         titulo.setSingleLine();
+        titulo.setEllipsize(TextUtils.TruncateAt.END);
         barra.addView(titulo, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView autor = texto("Creado por Ivanovsky…", 18, ACENTO);
+        autor.setTypeface(Typeface.create("cursive", Typeface.NORMAL)); // manuscrita incluida en Android
+        autor.setSingleLine();
+        autor.setPadding(px(8), 0, px(56), 0); // deja lugar al boton de opciones
+        barra.addView(autor);
         LinearLayout columna = new LinearLayout(this);
         columna.setOrientation(LinearLayout.VERTICAL);
         columna.addView(barra, new LinearLayout.LayoutParams(-1, px(52)));
@@ -423,10 +433,48 @@ public class Principal extends Activity {
         visor.setFitsSystemWindows(true);
         setContentView(visor);
         llenar();
+        ui.removeCallbacks(depurar);
+        if (!ajustes.p.getBoolean("depurado", false)) ui.postDelayed(depurar, 8000);
         if (tele && !ajustes.p.getBoolean("ayuda", false)) {
             ajustes.poner("ayuda", true);
             aviso("OK amplía la cámara. Mantén OK para ver sus opciones.");
         }
+    }
+
+    /** Una sola vez: quita los canales de los que el DVR no manda video. */
+    private final Runnable depurar = new Runnable() {
+        @Override public void run() {
+            if (dvr == null || !visible) return; // se intentara al abrir de nuevo
+            final Dvr d = dvr;
+            final List<Integer> dudosas = new ArrayList<Integer>(), vacias = new ArrayList<Integer>();
+            for (int i = 0; i < rejilla.getChildCount(); i++) if (!rejilla.camara(i).conVideo()) dudosas.add(rejilla.camara(i).canal);
+            new Thread() {
+                @Override public void run() {
+                    for (int n : dudosas) if (!new Rtsp(d).tieneVideo(n)) vacias.add(n);
+                    ui.post(new Runnable() { @Override public void run() { if (dvr == d) ocultar(vacias); } });
+                }
+            }.start();
+        }
+    };
+
+    private void ocultar(List<Integer> vacias) {
+        if (vacias.size() >= rejilla.getChildCount()) return; // no hay video de ninguna: el problema es otro
+        if (rejilla.una > 0 || ajustes.p.getBoolean("depurado", false)) return;
+        ajustes.poner("depurado", true);
+        List<Integer> quedan = new ArrayList<Integer>();
+        int quita = 0;
+        for (int i = rejilla.getChildCount() - 1; i >= 0; i--) {
+            Camara c = rejilla.camara(i);
+            if (vacias.contains(c.canal) && !c.conVideo()) {
+                c.poner(false, false);
+                rejilla.removeView(c);
+                quita++;
+            } else quedan.add(0, c.canal);
+        }
+        if (quita == 0) return;
+        ajustes.ver(quedan);
+        acomodar();
+        aviso("Oculté " + quita + (quita == 1 ? " canal" : " canales") + " sin video. Puedes cambiarlo en Elegir cámaras.");
     }
 
     /** Crea un cuadro por cada camara elegida. */
@@ -627,6 +675,7 @@ public class Principal extends Activity {
                     for (int i = 0; i < total; i++) if (si[i]) l.add(i + 1);
                     if (l.isEmpty()) { aviso("Marca al menos una cámara."); return; }
                     if (dvr == null) return;
+                    ajustes.poner("depurado", true); // se respeta lo elegido a mano
                     ajustes.ver(l);
                     llenar();
                 }
@@ -635,6 +684,7 @@ public class Principal extends Activity {
         detectar.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 detectar.setEnabled(false);
+                detectar.setText("Revisando…");
                 final int[] estados = new int[total + 1];
                 Arrays.fill(estados, Reproductor.CONECTANDO);
                 for (int i = 0; i < rejilla.getChildCount(); i++) estados[rejilla.camara(i).canal] = rejilla.camara(i).estado;
@@ -642,6 +692,22 @@ public class Principal extends Activity {
                 new Thread() {
                     @Override public void run() {
                         final Set<Integer> sin = q.sinVideo();
+                        // A los que no se estan viendo se les pide video un momento, de tres en tres
+                        final AtomicInteger sigue = new AtomicInteger(1);
+                        Thread[] hilos = new Thread[3];
+                        for (int h = 0; h < hilos.length; h++) {
+                            hilos[h] = new Thread() {
+                                @Override public void run() {
+                                    int n;
+                                    while ((n = sigue.getAndIncrement()) <= total && d.isShowing()) {
+                                        if (estados[n] == Reproductor.VIVO || (sin != null && sin.contains(n))) continue;
+                                        estados[n] = new Rtsp(q).tieneVideo(n) ? Reproductor.VIVO : Reproductor.SIN_SENAL;
+                                    }
+                                }
+                            };
+                            hilos[h].start();
+                        }
+                        for (Thread t : hilos) try { t.join(); } catch (InterruptedException e) { /* seguir */ }
                         ui.post(new Runnable() { @Override public void run() { if (d.isShowing()) marcar(d, si, sin, estados, detectar); } });
                     }
                 }.start();
@@ -651,6 +717,7 @@ public class Principal extends Activity {
 
     private void marcar(AlertDialog d, boolean[] si, Set<Integer> sin, int[] estados, Button detectar) {
         detectar.setEnabled(true);
+        detectar.setText("Detectar activas");
         boolean[] n = si.clone();
         int hay = 0;
         for (int i = 0; i < n.length; i++) {
