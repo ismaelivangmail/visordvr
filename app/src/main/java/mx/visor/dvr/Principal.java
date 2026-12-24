@@ -3,6 +3,8 @@ package mx.visor.dvr;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.UiModeManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -94,7 +96,7 @@ public class Principal extends Activity {
             @Override public void uncaughtException(Thread t, Throwable e) {
                 try {
                     PrintWriter w = new PrintWriter(f, "UTF-8");
-                    w.println("Visor DVR 1.0, " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE);
+                    w.println("Visor DVR, " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE);
                     e.printStackTrace(w);
                     w.close();
                 } catch (Exception x) { /* no se pudo guardar */ }
@@ -226,7 +228,7 @@ public class Principal extends Activity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getDecorView().setSystemUiVisibility(0);
         Dvr d = ajustes.leerDvr();
-        boolean nuevo = d.host.isEmpty();
+        boolean nuevo = !ajustes.p.contains("host");
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         l.setPadding(px(24), px(24), px(24), px(24));
@@ -317,6 +319,7 @@ public class Principal extends Activity {
         ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(host.getWindowToken(), 0);
         final boolean guarda = recordar.isChecked(), sola = auto.isChecked();
         final int este = ++intento;
+        final List<Integer> activas = new ArrayList<Integer>();
         new Thread() {
             @Override public void run() {
                 String mal = null;
@@ -324,7 +327,14 @@ public class Principal extends Activity {
                 List<String> n = null;
                 try {
                     new Rtsp(d).probar();
-                    n = d.nombres(cuantas);
+                    n = ajustes.nombres(d, cuantas);
+                    if (n == null) n = d.nombres(cuantas);
+                    else actualizarNombres(d, cuantas);
+                    // La primera vez, abrir solo los canales con camara: es mas rapido
+                    if (!ajustes.p.contains("ver") || !d.host.equals(ajustes.p.getString("host", ""))) {
+                        Set<Integer> sin = d.sinVideo();
+                        for (int i = 1; sin != null && i <= n.size(); i++) if (!sin.contains(i)) activas.add(i);
+                    }
                 } catch (Dvr.ErrorClave e) {
                     mal = e.getMessage();
                     repetir = false; // no insistir: Dahua bloquea la cuenta
@@ -350,7 +360,24 @@ public class Principal extends Activity {
                         ajustes.guardarDvr(d, cuantas, guarda, sola);
                         dvr = d;
                         nombres = l;
+                        ajustes.nombres(l);
+                        if (!activas.isEmpty()) ajustes.ver(activas);
                         visor();
+                    }
+                });
+            }
+        }.start();
+    }
+
+    /** Consulta los nombres sin hacer esperar; se usan la proxima vez. */
+    private void actualizarNombres(final Dvr d, final int cuantas) {
+        new Thread() {
+            @Override public void run() {
+                final List<String> l = d.nombres(cuantas);
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        // si el DVR no respondio llegan numerados: conservar los que ya habia
+                        if (dvr == d && l.size() == nombres.size() && !l.get(0).equals("Cámara 1")) ajustes.nombres(l);
                     }
                 });
             }
@@ -546,7 +573,7 @@ public class Principal extends Activity {
     private void opciones() {
         final boolean solo = ajustes.p.getBoolean("auto", false);
         List<String> t = new ArrayList<String>(Arrays.asList("Elegir cámaras", "Todas en SD", "Todas en HD",
-            solo ? "No conectar al abrir" : "Conectar al abrir", "Desconectar"));
+            solo ? "No conectar al abrir" : "Conectar al abrir", "Diagnóstico", "Desconectar"));
         List<Runnable> r = new ArrayList<Runnable>();
         r.add(new Runnable() { @Override public void run() { elegir(); } });
         r.add(new Runnable() { @Override public void run() { calidad(false); } });
@@ -558,6 +585,7 @@ public class Principal extends Activity {
                 aviso(si ? "La próxima vez se conectará solo. La contraseña queda guardada y cifrada." : "La próxima vez te pedirá conectar.");
             }
         });
+        r.add(new Runnable() { @Override public void run() { diagnostico(); } });
         r.add(new Runnable() {
             @Override public void run() {
                 for (int i = 0; i < rejilla.getChildCount(); i++) rejilla.camara(i).poner(false, false);
@@ -566,6 +594,21 @@ public class Principal extends Activity {
             }
         });
         menu("Opciones", t, r);
+    }
+
+    private void diagnostico() {
+        String v = "";
+        try { v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { /* sin version */ }
+        StringBuilder s = new StringBuilder("Visor DVR " + v + ", " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + "\n");
+        for (int i = 0; i < rejilla.getChildCount(); i++) s.append("\n").append(rejilla.camara(i).informe()).append("\n");
+        final String t = s.toString();
+        new AlertDialog.Builder(this).setTitle("Diagnóstico").setMessage(t).setNegativeButton("Cerrar", null)
+            .setPositiveButton("Copiar", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int i) {
+                    ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Visor DVR", t));
+                    aviso("Copiado. No incluye tu contraseña.");
+                }
+            }).show();
     }
 
     private void elegir() {

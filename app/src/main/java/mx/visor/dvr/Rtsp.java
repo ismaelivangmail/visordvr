@@ -48,7 +48,22 @@ class Rtsp {
     private boolean h265, conFormato, clave;
     private byte[] vps, sps, pps;
     private final ByteArrayOutputStream cuadro = new ByteArrayOutputStream(65536), trozo = new ByteArrayOutputStream(65536);
-    private long marca = -1, primera = -1, vueltas;
+    private long marca = -1, primera = -1, vueltas, entregada = -1;
+    private boolean hayCorte, haySps, marcadorMalo;
+    private int canalVideo;
+    // Para el diagnostico
+    private volatile String etapa = "Abriendo conexión", codec = "";
+    private volatile int paquetes, otros, cuadros;
+    private volatile long tipos;
+    private long inicio;
+
+    String diagnostico() {
+        if (inicio == 0) return etapa;
+        StringBuilder t = new StringBuilder();
+        for (int i = 0; i < 64; i++) if ((tipos >> i & 1) != 0) t.append(t.length() > 0 ? "," : "").append(i);
+        return etapa + " " + codec + ", paquetes " + paquetes + (otros > 0 ? " (+" + otros + " de otro canal)" : "")
+            + ", tipos " + t + ", cuadros " + cuadros;
+    }
 
     Rtsp(Dvr d) { dvr = d; }
 
@@ -104,7 +119,7 @@ class Rtsp {
             int canal = in.readUnsignedByte(), n = in.readUnsignedShort();
             byte[] p = new byte[n];
             in.readFully(p);
-            if (canal == 0) rtp(p, n);
+            if (canal == canalVideo) { paquetes++; rtp(p, n); } else otros++;
             return null;
         }
         if (c == '\r' || c == '\n') return null;
@@ -163,11 +178,12 @@ class Rtsp {
     }
 
     /** Reproduce hasta que se cierre o falle. */
-    void reproducir(int canal, boolean hd, Salida destino) throws IOException {
+    void reproducir(int canal, boolean hd, boolean onvif, Salida destino) throws IOException {
         salida = destino;
-        String url = dvr.url(canal, hd);
+        String url = dvr.url(canal, hd) + (onvif ? "&unicast=true&proto=Onvif" : "");
         try {
             abrir();
+            etapa = "Pidiendo el canal";
             Respuesta r = pedir("DESCRIBE", url, "Accept: application/sdp\r\n");
             if (r.codigo != 200) throw new Dvr.Error("El DVR no entrega este canal (" + r.codigo + ")");
             String base = r.una("Content-Base");
@@ -177,6 +193,11 @@ class Rtsp {
                 : control.toLowerCase().startsWith("rtsp://") ? control : base + (base.endsWith("/") ? "" : "/") + control;
             r = pedir("SETUP", pista, "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n");
             if (r.codigo != 200) throw new Dvr.Error("El DVR rechazó el video (" + r.codigo + ")");
+            String via = r.una("Transport");
+            if (via != null) {
+                Matcher m = Pattern.compile("interleaved=(\\d+)").matcher(via);
+                if (m.find()) canalVideo = Integer.parseInt(m.group(1)); // el DVR puede elegir otro
+            }
             String ses = r.una("Session");
             int espera = 60;
             if (ses != null) {
@@ -187,12 +208,16 @@ class Rtsp {
             r = pedir("PLAY", base, "Range: npt=0.000-\r\n");
             if (r.codigo != 200) throw new Dvr.Error("El DVR no inició el video (" + r.codigo + ")");
             long aviso = System.nanoTime();
+            inicio = aviso;
+            etapa = "Recibiendo";
             while (!fin) {
                 r = leer();
                 if (r != null && r.codigo == 401) { // el DVR renovo el nonce
                     String n = Dvr.elegir(r.todas("WWW-Authenticate"));
                     if (n != null) { reto = n; cuentaNonce = 0; }
                 }
+                if (cuadros == 0 && System.nanoTime() - inicio > 40000000000L)
+                    throw new Dvr.Error("Sin video reconocible. " + diagnostico());
                 if (System.nanoTime() - aviso > espera * 400000000L) {
                     aviso = System.nanoTime();
                     enviar("GET_PARAMETER", base, "");
@@ -228,6 +253,7 @@ class Rtsp {
         if (!video) throw new Dvr.Error("Este canal no tiene video");
         if (codec == null || !(codec.equals("H264") || codec.equals("H265") || codec.equals("HEVC")))
             throw new Dvr.Error("Formato de video no compatible: " + codec);
+        this.codec = codec;
         h265 = !codec.equals("H264");
         return control;
     }
@@ -241,6 +267,7 @@ class Rtsp {
         if (i >= n) return;
         long t = (p[4] & 255L) << 24 | (p[5] & 255) << 16 | (p[6] & 255) << 8 | p[7] & 255;
         if (marca >= 0 && t != marca) entregar();
+        else if (t == entregada) marcadorMalo = true; // marca el fin en cada parte, no en cada cuadro
         if (marca >= 0 && t < marca && marca - t > 0x80000000L) vueltas += 0x100000000L;
         marca = t;
         if (h265) {
@@ -262,7 +289,7 @@ class Rtsp {
                 fragmento(p, i + 2, n, (f & 0x40) != 0);
             } else if (tipo < 24) nal(p, i, n - i);
         }
-        if ((p[1] & 0x80) != 0) entregar();
+        if ((p[1] & 0x80) != 0 && !marcadorMalo && hayCorte) { entregar(); entregada = t; }
     }
 
     private void agrupado(byte[] p, int i, int n) {
@@ -295,7 +322,10 @@ class Rtsp {
             System.arraycopy(p, i, b, 0, n);
             parametro(b, tipo, h265);
         }
+        tipos |= 1L << tipo;
         if (h265 ? tipo >= 16 && tipo <= 21 : tipo == 5) clave = true;
+        if (!h265 && tipo == 7) haySps = true;
+        if (h265 ? tipo < 32 : tipo >= 1 && tipo <= 5) hayCorte = true;
         cuadro.write(INICIO, 0, 4);
         cuadro.write(p, i, n);
     }
@@ -311,11 +341,11 @@ class Rtsp {
     }
 
     private void entregar() throws IOException {
-        if (cuadro.size() == 0) return;
+        if (cuadro.size() == 0 || !hayCorte) return; // los encabezados sueltos van con el cuadro siguiente
         byte[] b = cuadro.toByteArray();
-        boolean k = clave;
+        boolean k = clave || haySps;
         cuadro.reset();
-        clave = false;
+        clave = haySps = hayCorte = false;
         if (!conFormato) {
             if (!k || sps == null || pps == null || (h265 && vps == null)) return;
             int[] d = Sps.medidas(sps, h265);
@@ -325,6 +355,7 @@ class Rtsp {
         }
         long t = marca + vueltas;
         if (primera < 0) primera = t;
+        cuadros++;
         salida.cuadro(b, b.length, Math.max(0, (t - primera) * 100 / 9), k);
     }
 

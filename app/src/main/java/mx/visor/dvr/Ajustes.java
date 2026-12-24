@@ -33,7 +33,7 @@ class Ajustes {
 
     Dvr leerDvr() {
         Dvr d = new Dvr();
-        d.host = p.getString("host", "");
+        d.host = p.getString("host", "192.168.1.101");
         d.usuario = p.getString("usuario", "admin");
         d.rtsp = p.getInt("rtsp", 554);
         d.http = p.getInt("http", 80);
@@ -83,6 +83,19 @@ class Ajustes {
     boolean vertical(int canal) { return giro(canal) % 180 != 0; }
     boolean doble(int canal) { return p.getBoolean("doble" + canal, vertical(canal)); }
     boolean hd(int canal) { return p.getBoolean("hd" + canal, false); }
+    /** Nombres de la ultima vez, para no esperar al DVR; null si no hay. */
+    List<String> nombres(Dvr d, int canales) {
+        String s = p.getString("nombres", "");
+        if (s.isEmpty() || !d.host.equals(p.getString("host", "")) || canales != p.getInt("canales", 0)) return null;
+        return new ArrayList<String>(java.util.Arrays.asList(s.split("\n")));
+    }
+
+    void nombres(List<String> l) {
+        StringBuilder s = new StringBuilder();
+        for (String n : l) s.append(s.length() > 0 ? "\n" : "").append(n);
+        p.edit().putString("nombres", s.toString()).apply();
+    }
+
     void poner(String k, int v) { p.edit().putInt(k, v).apply(); }
     void poner(String k, boolean v) { p.edit().putBoolean(k, v).apply(); }
 }

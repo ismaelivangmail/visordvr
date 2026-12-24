@@ -29,6 +29,20 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
     private Reproductor actual, previo;
     private boolean activa, ampliada, hdActual, huboImagen;
     private int anchoVideo, altoVideo, orden;
+    private final Runnable reloj = new Runnable() {
+        @Override public void run() {
+            if (!activa || estado != Reproductor.CONECTANDO) return;
+            mensaje.setVisibility(VISIBLE);
+            mensaje.setText("Conectando…\n" + diagnostico());
+            postDelayed(this, 1000);
+        }
+    };
+
+    String diagnostico() { return superficie == null ? "Preparando la pantalla" : actual == null ? "Sin iniciar" : actual.diagnostico(); }
+
+    String informe() {
+        return "Canal " + canal + ": " + (estado == Reproductor.VIVO ? "con imagen" : mensaje.getText()) + "\n" + diagnostico();
+    }
 
     Camara(Context c, Dvr d, Ajustes a, int canal, String texto, int orden) {
         super(c);
@@ -77,6 +91,13 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
         this.activa = activa;
         this.ampliada = ampliada;
         revisar(false);
+        vigilar();
+    }
+
+    /** Si tarda en aparecer la imagen, muestra en que paso va. */
+    private void vigilar() {
+        removeCallbacks(reloj);
+        if (activa) postDelayed(reloj, 5000);
     }
 
     void revisar(boolean reiniciar) {
@@ -92,6 +113,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
             estado(null, Reproductor.CONECTANDO, "");
             actual = new Reproductor(dvr, canal, hd, superficie, previo, ampliada ? 0 : orden * 150L, this);
             previo = null;
+            vigilar();
         }
     }
 

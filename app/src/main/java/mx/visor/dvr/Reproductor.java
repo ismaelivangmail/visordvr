@@ -29,7 +29,22 @@ class Reproductor implements Runnable, Rtsp.Salida {
     private volatile boolean fin;
     private volatile Rtsp rtsp;
     private MediaCodec codec;
-    private boolean porSoftware, esperaClave, vivo;
+    private boolean porSoftware, esperaClave, onvif;
+    private volatile boolean vivo;
+    private volatile String decodificador = "";
+    private volatile int entradas, salidas, saltados;
+    private long arranque, nacimiento;
+    private volatile int fallas;
+    private volatile String ultima = "", tardo = "";
+
+    /** En que paso va, para mostrarlo cuando no hay imagen. */
+    String diagnostico() {
+        Rtsp r = rtsp;
+        return (hd ? "HD " : "SD ") + (onvif ? "ONVIF " : "") + (r == null ? "Sin iniciar" : r.diagnostico())
+            + tardo + (fallas > 0 ? "\nIntentos fallidos " + fallas + ": " + ultima : "")
+            + (decodificador.isEmpty() ? "" : "\n" + decodificador + ", entran " + entradas + ", salen " + salidas
+                + (saltados > 0 ? ", saltados " + saltados : ""));
+    }
     private String fallo;
 
     Reproductor(Dvr d, int canal, boolean hd, Surface s, Reproductor previo, long demora, Aviso a) {
@@ -55,35 +70,40 @@ class Reproductor implements Runnable, Rtsp.Salida {
             esperar(anterior);
             if (fin) return;
             Thread.sleep(demora);
-            long espera = 1500;
+            long espera = 700;
+            nacimiento = System.nanoTime();
             while (!fin) {
                 vivo = false;
                 fallo = null;
+                decodificador = "";
                 String motivo;
                 boolean acceso = false;
                 try {
                     rtsp = new Rtsp(dvr);
                     if (fin) break;
-                    rtsp.reproducir(canal, hd, this);
+                    rtsp.reproducir(canal, hd, onvif, this);
                     motivo = "";
                 } catch (Dvr.ErrorClave e) {
                     acceso = true;
                     motivo = "El DVR negó el acceso a esta cámara";
                 } catch (Dvr.Error e) {
                     motivo = e.getMessage();
+                    onvif = !onvif; // la otra forma de pedir el video
                 } catch (IOException e) {
                     motivo = "Se cortó la conexión";
                 } catch (RuntimeException e) { // el decodificador fallo o el sistema lo reclamo
-                    motivo = "Falló el decodificador";
+                    motivo = "Falló el decodificador " + decodificador + " (" + e.getMessage() + ")";
                     porSoftware = !porSoftware;
                 } finally { soltar(); }
                 if (fin) break;
                 if (fallo != null) motivo = fallo;
                 decir(acceso ? ACCESO : SIN_SENAL, motivo);
                 if (acceso) break; // no reintentar: Dahua bloquea la cuenta
-                if (vivo) espera = 1500;
+                fallas++;
+                ultima = motivo;
+                if (vivo) espera = 700;
                 Thread.sleep(espera);
-                espera = Math.min(espera * 2, 30000);
+                espera = Math.min(espera * 3 / 2, 30000);
             }
         } catch (InterruptedException e) { /* parar() */
         } finally { soltar(); }
@@ -127,6 +147,9 @@ class Reproductor implements Runnable, Rtsp.Salida {
             throw new IOException(fallo);
         }
         esperaClave = true;
+        entradas = salidas = saltados = 0;
+        arranque = System.nanoTime();
+        decodificador = codec.getName() + " " + w + "x" + h;
         medir(w, h);
     }
 
@@ -146,7 +169,9 @@ class Reproductor implements Runnable, Rtsp.Salida {
 
     @Override public void cuadro(byte[] b, int n, long us, boolean clave) throws IOException {
         if (fin) throw new IOException("fin");
-        if (esperaClave && !clave) { sacar(); return; }
+        if (salidas == 0 && entradas > 40 && System.nanoTime() - arranque > 15000000000L)
+            throw new IllegalStateException("no entregó imagen");
+        if (esperaClave && !clave) { saltados++; sacar(); return; }
         int i = -1;
         for (int k = 0; k < 20 && i < 0 && !fin; k++) {
             sacar();
@@ -163,6 +188,7 @@ class Reproductor implements Runnable, Rtsp.Salida {
         e.put(b, 0, n);
         codec.queueInputBuffer(i, 0, n, us, clave ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
         esperaClave = false;
+        entradas++;
         sacar();
     }
 
@@ -171,8 +197,11 @@ class Reproductor implements Runnable, Rtsp.Salida {
         while (true) {
             int i = codec.dequeueOutputBuffer(d, 0);
             if (i >= 0) {
-                codec.releaseOutputBuffer(i, d.size > 0);
-                if (!vivo && d.size > 0) { vivo = true; decir(VIVO, ""); }
+                codec.releaseOutputBuffer(i, true);
+                salidas++;
+                if (tardo.isEmpty()) tardo = String.format(", imagen en %.1f s (%.1f s hasta el primer cuadro completo)",
+                    (System.nanoTime() - nacimiento) / 1e9, (arranque - nacimiento) / 1e9);
+                if (!vivo) { vivo = true; decir(VIVO, ""); }
             } else if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 MediaFormat f = codec.getOutputFormat();
                 int w = f.getInteger(MediaFormat.KEY_WIDTH), h = f.getInteger(MediaFormat.KEY_HEIGHT);
