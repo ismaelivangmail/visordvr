@@ -96,6 +96,8 @@ class Ajustes {
         p.edit().putString("nombres", s.toString()).apply();
     }
 
+    int version(String k) { return p.getInt(k, 0); }
+
     void poner(String k, int v) { p.edit().putInt(k, v).apply(); }
     void poner(String k, boolean v) { p.edit().putBoolean(k, v).apply(); }
 }

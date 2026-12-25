@@ -9,6 +9,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -90,6 +91,7 @@ public class Principal extends Activity {
         tele = m.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
         formulario();
         mostrarFallo();
+        buscarVersion(false);
     }
 
     /** Si la app se cierra por un error, lo guarda para mostrarlo al abrirla otra vez. */
@@ -621,7 +623,7 @@ public class Principal extends Activity {
     private void opciones() {
         final boolean solo = ajustes.p.getBoolean("auto", false);
         List<String> t = new ArrayList<String>(Arrays.asList("Elegir cámaras", "Todas en SD", "Todas en HD",
-            solo ? "No conectar al abrir" : "Conectar al abrir", "Diagnóstico", "Desconectar"));
+            solo ? "No conectar al abrir" : "Conectar al abrir", "Buscar actualizaciones", "Diagnóstico", "Desconectar"));
         List<Runnable> r = new ArrayList<Runnable>();
         r.add(new Runnable() { @Override public void run() { elegir(); } });
         r.add(new Runnable() { @Override public void run() { calidad(false); } });
@@ -633,6 +635,7 @@ public class Principal extends Activity {
                 aviso(si ? "La próxima vez se conectará solo. La contraseña queda guardada y cifrada." : "La próxima vez te pedirá conectar.");
             }
         });
+        r.add(new Runnable() { @Override public void run() { buscarVersion(true); } });
         r.add(new Runnable() { @Override public void run() { diagnostico(); } });
         r.add(new Runnable() {
             @Override public void run() {
@@ -641,13 +644,78 @@ public class Principal extends Activity {
                 formulario();
             }
         });
-        menu("Opciones", t, r);
+        menu("Visor DVR " + Version.nombre(version()), t, r);
+    }
+
+    // ---------- Actualizaciones ----------
+    private int version() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode; }
+        catch (PackageManager.NameNotFoundException e) { return 0; }
+    }
+
+    /** pedida: el usuario la busco desde el menu, asi que siempre se le contesta. */
+    private void buscarVersion(final boolean pedida) {
+        final int mia = version();
+        if (pedida) aviso("Buscando actualizaciones…");
+        new Thread() {
+            @Override public void run() {
+                int n = -1;
+                try { n = Version.ultima(); } catch (Exception e) { /* sin internet: se intenta la proxima vez */ }
+                final int nueva = n;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (nueva > mia && (pedida || nueva != ajustes.version("omitida"))) ofrecer(nueva);
+                        else if (pedida) aviso(nueva < 0 ? "No se pudo consultar. Revisa tu conexión a internet."
+                            : "Ya tienes la versión más nueva (" + Version.nombre(mia) + ").");
+                    }
+                });
+            }
+        }.start();
+    }
+
+    private void ofrecer(final int n) {
+        new AlertDialog.Builder(this).setTitle("Hay una versión nueva")
+            .setMessage("Tienes la " + Version.nombre(version()) + " y ya está la " + Version.nombre(n)
+                + ". Tus cámaras y ajustes se conservan.")
+            .setPositiveButton("Actualizar", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int i) { descargar(n); }
+            })
+            .setNegativeButton("Después", null)
+            .setNeutralButton("Omitir esta", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int i) { ajustes.poner("omitida", n); }
+            }).show();
+    }
+
+    private void descargar(final int n) {
+        final AlertDialog d = new AlertDialog.Builder(this).setTitle("Descargando la " + Version.nombre(n))
+            .setMessage("Empezando…").setNegativeButton("Cancelar", null).setCancelable(false).show();
+        new Thread() {
+            @Override public void run() {
+                String mal = null;
+                try {
+                    Instalacion.instalar(getApplicationContext(), n, new Instalacion.Avance() {
+                        @Override public boolean sigue(final int p) {
+                            ui.post(new Runnable() { @Override public void run() { if (d.isShowing()) d.setMessage(p + " %"); } });
+                            return d.isShowing();
+                        }
+                    });
+                } catch (Exception e) { mal = e.getMessage(); }
+                final String m = mal;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (isDestroyed()) return;
+                        boolean cancelada = !d.isShowing();
+                        d.dismiss();
+                        if (m != null && !cancelada) aviso("No se pudo descargar la actualización. " + m);
+                    }
+                });
+            }
+        }.start();
     }
 
     private void diagnostico() {
-        String v = "";
-        try { v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { /* sin version */ }
-        StringBuilder s = new StringBuilder("Visor DVR " + v + ", " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + "\n");
+        StringBuilder s = new StringBuilder("Visor DVR " + Version.nombre(version()) + ", " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + "\n");
         for (int i = 0; i < rejilla.getChildCount(); i++) s.append("\n").append(rejilla.camara(i).informe()).append("\n");
         final String t = s.toString();
         new AlertDialog.Builder(this).setTitle("Diagnóstico").setMessage(t).setNegativeButton("Cerrar", null)

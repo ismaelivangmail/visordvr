@@ -6,6 +6,9 @@ Cada cambio en `main` genera el APK y lo publica en **Releases**. El más nuevo 
 
 https://github.com/ismaelivangmail/visordvr/releases/latest/download/VisorDVR.apk
 
+Al abrirse, la app consulta aquí si hay una versión nueva y ofrece instalarla.
+Por eso las versiones se publican como `v1.N`, con N igual al `versionCode`.
+
 ## Firma
 
 La firma no va en el repositorio. En *Settings > Secrets and variables > Actions* deben existir:
