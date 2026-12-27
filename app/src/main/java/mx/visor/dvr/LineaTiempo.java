@@ -26,6 +26,7 @@ class LineaTiempo extends View {
     private int marcaA = -1, marcaB = -1;
 
     private java.util.List<Movimiento.Suceso> sucesos;
+    static final int[] COLORES = {0xFFA3ADB3, 0xFFFF6B5E, 0xFF5FB0FF, 0xFFC79BFF}; // otro, persona, vehiculo, animal
 
     /** Momentos con movimiento encontrados; null los quita. */
     void sucesos(java.util.List<Movimiento.Suceso> l) { sucesos = l; invalidate(); }
@@ -96,10 +97,12 @@ class LineaTiempo extends View {
                     c.drawRect(Math.max(0, i), arriba, Math.min(w, f), abajo, p);
                 }
         if (sucesos != null) synchronized (sucesos) {
-            p.setColor(0xFFFF6B5E);
-            for (Movimiento.Suceso q : sucesos) {
+            for (int v = 0; v < 2 * sucesos.size(); v++) { // primero lo no reconocido, encima lo demas
+                Movimiento.Suceso q = sucesos.get(v % sucesos.size());
+                if ((q.tipo == Analisis.OTRO) != (v < sucesos.size())) continue;
+                p.setColor(COLORES[q.tipo]);
                 float i = x0 + (q.ini - centro) * k, f = Math.max(i + 3 * dp, x0 + (q.fin - centro) * k);
-                if (f >= 0 && i <= w) c.drawRect(i, (arriba + abajo) / 2, f, abajo, p);
+                if (f >= 0 && i <= w) c.drawRect(i, q.tipo == Analisis.OTRO ? abajo - 7 * dp : (arriba + abajo) / 2, f, abajo, p);
             }
         }
         if (marcaA >= 0) {

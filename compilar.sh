@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 J=/usr/lib/android-sdk/platforms/android-23/android.jar; M=app/src/main; S=salida
 rm -rf $S; mkdir -p $S/clases
 aapt2 compile --dir $M/res -o $S/res.zip
-aapt2 link -I $J --manifest $M/AndroidManifest.xml --min-sdk-version 23 --target-sdk-version 34 ${VERSION_CODIGO:+--replace-version --version-code $VERSION_CODIGO --version-name 1.$VERSION_CODIGO} -o $S/base.apk $S/res.zip
+aapt2 link -I $J -A $M/assets --manifest $M/AndroidManifest.xml --min-sdk-version 23 --target-sdk-version 34 ${VERSION_CODIGO:+--replace-version --version-code $VERSION_CODIGO --version-name 1.$VERSION_CODIGO} -o $S/base.apk $S/res.zip
 javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options -bootclasspath $J -d $S/clases $M/java/mx/visor/dvr/*.java
 dalvik-exchange --dex --min-sdk-version=23 --output=$S/classes.dex $S/clases
 (cd $S && zip -q base.apk classes.dex)

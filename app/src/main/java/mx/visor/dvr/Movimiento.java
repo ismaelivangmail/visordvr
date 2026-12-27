@@ -11,7 +11,8 @@ import java.util.List;
 class Movimiento {
     static class Suceso {
         int ini, fin;
-        float fuerza;
+        float fuerza, seguro;
+        int tipo, revisadas; // que se reconocio (ver Analisis) y en cuantas imagenes se busco
         Object miniatura;
     }
 
@@ -23,6 +24,7 @@ class Movimiento {
     private float[] frecuencia; // que tan seguido cambia cada celda: un reloj o una rama no cuentan
     private float ruido = 3;
     private int vistos, segAntes = -1;
+    float bruto; // parte de la zona que cambio, contando luces
     float fuerza; // parte de la zona que cambio en la ultima imagen
 
     /** Brillo promedio de cada celda de un rectangulo de la imagen. */
@@ -55,15 +57,16 @@ class Movimiento {
     /** Procesa una imagen. Devuelve el suceso en curso si hubo movimiento, o null. */
     Suceso cuadro(int seg, int[] zona, int cols, int[] todo) {
         Suceso r = null;
+        fuerza = bruto = 0;
         if (zonaAntes != null && zonaAntes.length == zona.length && seg - segAntes < 30) {
             float[] d = diferencias(zonaAntes, zona), g = diferencias(todoAntes, todo);
             if (frecuencia == null) frecuencia = new float[d.length];
             float umbral = Math.max(9, ruido * 4);
-            int cambio = 0, utiles = 0;
+            int cambio = 0, utiles = 0, todoCambio = 0;
             boolean[] cosa = objetos(d, umbral, zonaAntes, zona, cols);
             for (int i = 0; i < d.length; i++) {
                 boolean c = cosa[i];
-                if (!inquieta(i, cols)) { utiles++; if (c) cambio++; }
+                if (!inquieta(i, cols)) { utiles++; if (c) cambio++; if (d[i] > umbral) todoCambio++; }
                 frecuencia[i] += ((c ? 1 : 0) - frecuencia[i]) * (vistos < 12 ? 0.15f : 0.04f);
             }
             int global = 0;
@@ -71,7 +74,8 @@ class Movimiento {
             boolean deLuz = global > g.length * 0.55f; // cambio toda la imagen: luz, vision nocturna o corte
             float parte = utiles == 0 ? 0 : (float) cambio / utiles;
             fuerza = parte;
-            if (!deLuz && cambio >= 3 && parte > 0.03f) r = anotar(seg, parte);
+            bruto = utiles == 0 ? 0 : (float) todoCambio / utiles;
+            if (!deLuz && cambio >= 3 && parte > 0.03f) r = anotar(seg);
             if (!deLuz && parte < 0.02f) { // aprende cuanto varia la imagen sin que pase nada
                 float[] o = d.clone();
                 java.util.Arrays.sort(o);
@@ -162,11 +166,11 @@ class Movimiento {
         return false;
     }
 
-    private Suceso anotar(int seg, float fuerza) {
+    Suceso anotar(int seg) {
         Suceso u = sucesos.isEmpty() ? null : sucesos.get(sucesos.size() - 1);
         if (u == null || seg - u.fin > UNION) {
             u = new Suceso();
-            u.ini = Math.max(0, segAntes);
+            u.ini = segAntes >= 0 && segAntes <= seg ? segAntes : seg;
             synchronized (sucesos) { sucesos.add(u); }
         }
         u.fin = seg;

@@ -10,6 +10,12 @@ https://github.com/ismaelivangmail/visordvr/releases/latest/download/VisorDVR.ap
 Al abrirse, la app consulta aquí si hay una versión nueva y ofrece instalarla.
 Por eso las versiones se publican como `v1.N`, con N igual al `versionCode`.
 
+## Reconocimiento de personas
+
+`assets/red.bin` es [YOLOX-Nano](https://github.com/Megvii-BaseDetection/YOLOX) de Megvii (licencia Apache 2.0,
+incluida en `assets/YOLOX-LICENSE.txt`), convertido a pesos de 8 bits con `herramientas/convertir_modelo.py`.
+Lo ejecuta `Red.java` dentro del teléfono: ninguna imagen sale de él.
+
 ## Firma
 
 La firma no va en el repositorio. En *Settings > Secrets and variables > Actions* deben existir:

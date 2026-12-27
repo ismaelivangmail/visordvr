@@ -1,7 +1,10 @@
 package mx.visor.dvr;
 
+import android.content.res.AssetManager;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Matrix;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.media.Image;
 import android.media.MediaCodec;
@@ -22,7 +25,11 @@ class Busqueda implements Runnable, Rtsp.Salida {
     final Grabaciones.Dia dia;
     final float[] zona; // izquierda, arriba, derecha, abajo; de 0 a 1 sobre la imagen sin girar
     final int desde, hasta;
-    final Movimiento movimiento = new Movimiento();
+    private Analisis analisis;
+    final List<Movimiento.Suceso> sucesos;
+    private static Red red; // se carga una vez
+    private static final Object CARGA = new Object();
+    private final AssetManager archivos;
     volatile int va;
     volatile boolean acabo;
     volatile String error;
@@ -39,10 +46,13 @@ class Busqueda implements Runnable, Rtsp.Salida {
     private long avisado;
     private boolean hubo;
 
-    Busqueda(Dvr d, Grabaciones.Dia dia, float[] zona, int desde, int hasta, int giro, float proporcion, Aviso a) {
+    Busqueda(AssetManager archivos, Dvr d, Grabaciones.Dia dia, float[] zona, int desde, int hasta, int giro, float proporcion, Aviso a) {
         dvr = d; this.dia = dia; this.zona = zona; this.desde = desde; this.hasta = hasta;
         this.giro = giro; this.proporcion = proporcion; aviso = a;
         va = desde;
+        this.archivos = archivos;
+        analisis = new Analisis(null);
+        sucesos = analisis.movimiento.sucesos;
         new Thread(this, "busqueda").start();
     }
 
@@ -64,6 +74,11 @@ class Busqueda implements Runnable, Rtsp.Salida {
 
     @Override public void run() {
         int fallos = 0;
+        synchronized (CARGA) {
+            if (red == null) try { red = new Red(archivos.open("red.bin"), Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() / 2))); }
+            catch (Exception e) { /* sin reconocer: queda la deteccion de movimiento */ }
+        }
+        analisis.red(red);
         try {
             while (!fin && va < hasta) {
                 int[] t = dia.tramo(va);
@@ -180,39 +195,98 @@ class Busqueda implements Runnable, Rtsp.Salida {
         }
     }
 
-    private void mirar(Image m, int seg) {
-        Rect r = m.getCropRect();
+    private void mirar(final Image m, int seg) {
+        final Rect r = m.getCropRect();
         Image.Plane y = m.getPlanes()[0];
         int w = r.width(), h = r.height();
         int x0 = r.left + (int) (zona[0] * w), y0 = r.top + (int) (zona[1] * h);
         int x1 = Math.min(r.right, Math.max(x0 + 16, r.left + (int) (zona[2] * w))), y1 = Math.min(r.bottom, Math.max(y0 + 16, r.top + (int) (zona[3] * h)));
         int cols = Math.max(2, Math.min(40, (x1 - x0) / 8)), filas = Math.max(2, Math.min(40, (y1 - y0) / 8));
-        float antes = movimiento.sucesos.isEmpty() ? 0 : movimiento.sucesos.get(movimiento.sucesos.size() - 1).fuerza;
-        int cuantos = movimiento.sucesos.size();
-        Movimiento.Suceso s = movimiento.cuadro(seg,
+        Movimiento.Suceso s = analisis.imagen(seg,
             Movimiento.muestrear(y.getBuffer(), y.getRowStride(), y.getPixelStride(), x0, y0, x1, y1, cols, filas), cols,
-            Movimiento.muestrear(y.getBuffer(), y.getRowStride(), y.getPixelStride(), r.left, r.top, r.right, r.bottom, Movimiento.GLOBAL, Movimiento.GLOBAL));
+            Movimiento.muestrear(y.getBuffer(), y.getRowStride(), y.getPixelStride(), r.left, r.top, r.right, r.bottom, Movimiento.GLOBAL, Movimiento.GLOBAL),
+            new Analisis.Fuente() {
+                @Override public Analisis.Vista vista() { return recortar(m, r); }
+                @Override public void encontrado(Movimiento.Suceso s, Analisis.Vista v, Red.Objeto o) { s.miniatura = retrato(v, o); }
+            });
         if (s == null) return;
-        if (movimiento.sucesos.size() > cuantos) antes = 0;
-        if (movimiento.fuerza > antes && cuantos < 400) { s.fuerza = movimiento.fuerza; s.miniatura = miniatura(m, r); }
+        if (s.tipo == Analisis.OTRO && (s.miniatura == null || analisis.movimiento.fuerza > s.fuerza) && sucesos.size() < 400) {
+            s.fuerza = analisis.movimiento.fuerza;
+            s.miniatura = miniatura(m, r);
+        }
         avisar(false);
+    }
+
+    /** La zona y lo que la rodea, derecha y con su proporcion real, para el reconocedor. */
+    private Analisis.Vista recortar(Image m, Rect r) {
+        float a = proporcion > 0 ? proporcion : (float) r.width() / r.height();
+        if (giro % 180 != 0) a = 1 / a;
+        float w = a >= 1 ? 960 : 960 * a, h = w / a; // imagen completa ya girada
+        float[] z = girar(zona, giro);
+        float cw = Math.min(1, Math.max(0.5f, (z[2] - z[0]) * 1.5f)), ch = Math.min(1, Math.max(0.5f, (z[3] - z[1]) * 1.5f));
+        float cx = Math.max(0, Math.min(1 - cw, (z[0] + z[2] - cw) / 2)), cy = Math.max(0, Math.min(1 - ch, (z[1] + z[3] - ch) / 2));
+        Analisis.Vista v = new Analisis.Vista();
+        v.w = Math.round(cw * w);
+        v.h = Math.round(ch * h);
+        v.zx = (z[0] - cx) * w;
+        v.zy = (z[1] - cy) * h;
+        v.zw = (z[2] - z[0]) * w;
+        v.zh = (z[3] - z[1]) * h;
+        v.rgb = new int[v.w * v.h];
+        Pixeles p = new Pixeles(m);
+        for (int j = 0; j < v.h; j++)
+            for (int i = 0; i < v.w; i++) {
+                float x = cx + (i + 0.5f) / w, y = cy + (j + 0.5f) / h;
+                float u = giro == 0 ? x : giro == 90 ? y : giro == 180 ? 1 - x : 1 - y;
+                float t = giro == 0 ? y : giro == 90 ? 1 - x : giro == 180 ? 1 - y : x;
+                v.rgb[j * v.w + i] = p.color(r.left + Math.max(0, Math.min(r.width() - 1, (int) (u * r.width()))),
+                    r.top + Math.max(0, Math.min(r.height() - 1, (int) (t * r.height()))));
+            }
+        return v;
+    }
+
+    /** Rectangulo de la imagen sin girar, visto en la imagen girada. */
+    static float[] girar(float[] z, int giro) {
+        return giro == 90 ? new float[] {1 - z[3], z[0], 1 - z[1], z[2]} : giro == 180 ? new float[] {1 - z[2], 1 - z[3], 1 - z[0], 1 - z[1]}
+            : giro == 270 ? new float[] {z[1], 1 - z[2], z[3], 1 - z[0]} : z;
+    }
+
+    /** Foto de lo reconocido, con un recuadro. */
+    private static Bitmap retrato(Analisis.Vista v, Red.Objeto o) {
+        float k = Math.min(1, 240f / Math.max(v.w, v.h));
+        Bitmap a = Bitmap.createBitmap(v.rgb, v.w, v.h, Bitmap.Config.ARGB_8888);
+        Bitmap b = Bitmap.createScaledBitmap(a, Math.max(1, Math.round(v.w * k)), Math.max(1, Math.round(v.h * k)), true).copy(Bitmap.Config.RGB_565, true);
+        Paint p = new Paint();
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(2);
+        p.setColor(0xFFF0B64A);
+        new Canvas(b).drawRect(o.x * k, o.y * k, (o.x + o.w) * k, (o.y + o.h) * k, p);
+        return b;
+    }
+
+    private static class Pixeles {
+        private final ByteBuffer y, u, v;
+        private final int fy, py, fu, pu, fv, pv;
+        Pixeles(Image m) {
+            Image.Plane[] p = m.getPlanes();
+            y = p[0].getBuffer(); fy = p[0].getRowStride(); py = p[0].getPixelStride();
+            u = p[1].getBuffer(); fu = p[1].getRowStride(); pu = p[1].getPixelStride();
+            v = p[2].getBuffer(); fv = p[2].getRowStride(); pv = p[2].getPixelStride();
+        }
+        int color(int x, int z) {
+            int q = 298 * ((y.get(z * fy + x * py) & 255) - 16), b = (u.get(z / 2 * fu + x / 2 * pu) & 255) - 128, o = (v.get(z / 2 * fv + x / 2 * pv) & 255) - 128;
+            return 0xFF000000 | tope((q + 409 * o) >> 8) << 16 | tope((q - 100 * b - 208 * o) >> 8) << 8 | tope((q + 516 * b) >> 8);
+        }
     }
 
     /** Imagen chica del momento con mas movimiento, girada y con el formato de la camara. */
     private Bitmap miniatura(Image m, Rect r) {
         float a = proporcion > 0 ? proporcion : (float) r.width() / r.height();
         int w = a >= 1 ? 208 : Math.round(208 * a), h = Math.round(w / a);
-        Image.Plane[] p = m.getPlanes();
-        ByteBuffer y = p[0].getBuffer(), u = p[1].getBuffer(), v = p[2].getBuffer();
+        Pixeles p = new Pixeles(m);
         int[] c = new int[w * h];
         for (int j = 0; j < h; j++)
-            for (int i = 0; i < w; i++) {
-                int x = r.left + i * r.width() / w, z = r.top + j * r.height() / h;
-                int q = (y.get(z * p[0].getRowStride() + x * p[0].getPixelStride()) & 255) - 16;
-                int k = z / 2 * p[1].getRowStride() + x / 2 * p[1].getPixelStride(), l = z / 2 * p[2].getRowStride() + x / 2 * p[2].getPixelStride();
-                int b = (u.get(k) & 255) - 128, o = (v.get(l) & 255) - 128;
-                c[j * w + i] = 0xFF000000 | tope((298 * q + 409 * o) >> 8) << 16 | tope((298 * q - 100 * b - 208 * o) >> 8) << 8 | tope((298 * q + 516 * b) >> 8);
-            }
+            for (int i = 0; i < w; i++) c[j * w + i] = p.color(r.left + i * r.width() / w, r.top + j * r.height() / h);
         Bitmap s = Bitmap.createBitmap(c, w, h, Bitmap.Config.RGB_565);
         if (giro == 0) return s;
         Matrix g = new Matrix();

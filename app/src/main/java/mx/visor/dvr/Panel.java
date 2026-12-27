@@ -82,11 +82,11 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         pausa = boton("❚❚", "Pausa", new Runnable() { @Override public void run() { pausar(); } });
         mas = boton("+30", "Adelantar treinta segundos", new Runnable() { @Override public void run() { brincar(30); } });
         linea = new LineaTiempo(a, this);
-        buscar = boton("Buscar", "Buscar movimiento en una zona", new Runnable() { @Override public void run() { dibujar(); } });
+        buscar = boton("Buscar", "Buscar personas o movimiento en una zona", new Runnable() { @Override public void run() { dibujar(); } });
         busqueda = new LinearLayout(a);
         busqueda.setGravity(Gravity.CENTER_VERTICAL);
         busqueda.setVisibility(GONE);
-        estado = a.texto("", 14, 0xFFE8ECEE);
+        estado = a.texto("", 13, 0xFFE8ECEE);
         verTodos = boton("Ver", "Ver los movimientos encontrados", new Runnable() { @Override public void run() { resultados(); } });
         quitar = boton("✕", "Cerrar la búsqueda", new Runnable() { @Override public void run() { quitarBusqueda(); } });
         busqueda.addView(estado, new LayoutParams(0, -2, 1));
@@ -372,20 +372,24 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         camara.elegirZona(null);
         camara.marcarZona(z);
         final int canal = camara.canal;
-        busca = new Busqueda(dvr, dia, z, a, b, app.giro(canal), app.proporcion(canal), new Busqueda.Aviso() {
+        busca = new Busqueda(app.getAssets(), dvr, dia, z, a, b, app.giro(canal), app.proporcion(canal), new Busqueda.Aviso() {
             @Override public void avance(Busqueda q) { if (q == busca) mostrarBusqueda(); }
         });
-        linea.sucesos(busca.movimiento.sucesos);
+        linea.sucesos(busca.sucesos);
         mostrarBusqueda();
         tocado();
     }
 
     private void mostrarBusqueda() {
-        int n = busca.movimiento.sucesos.size();
-        String que = n == 0 ? "sin movimiento" : n + (n == 1 ? " movimiento" : " movimientos");
-        estado.setText(busca.error != null ? busca.error + (n > 0 ? " Encontré " + que + "." : "")
-            : busca.acabo ? "Listo: " + que : "Revisando " + busca.porcentaje() + " % · " + que);
-        verTodos.setVisibility(n > 0 ? VISIBLE : GONE);
+        int[] n = new int[4];
+        synchronized (busca.sucesos) { for (Movimiento.Suceso q : busca.sucesos) n[q.tipo]++; }
+        String que = "";
+        for (int i = 1; i < 4; i++) if (n[i] > 0) que += (que.isEmpty() ? "" : ", ") + n[i] + " " + (n[i] == 1 ? UNO[i] : VARIOS[i]);
+        if (que.isEmpty()) que = "nadie";
+        if (n[0] > 0) que += " · " + n[0] + (n[0] == 1 ? " cambio sin reconocer" : " cambios sin reconocer");
+        estado.setText(busca.error != null ? busca.error + (busca.sucesos.isEmpty() ? "" : " Encontré: " + que + ".")
+            : busca.acabo ? "Listo: " + que : "Revisando " + busca.porcentaje() + " %: " + que);
+        verTodos.setVisibility(busca.sucesos.isEmpty() ? GONE : VISIBLE);
         linea.invalidate();
         if (lista != null) lista.notifyDataSetChanged();
         if (busca.acabo && getVisibility() != VISIBLE) app.aviso("Terminé de revisar: " + que + ".");
@@ -401,14 +405,23 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     }
 
     private BaseAdapter lista;
+    private static final String[] UNO = {"Cambio de luz u otro", "persona", "vehículo", "animal"}, VARIOS = {"", "personas", "vehículos", "animales"};
 
     private void resultados() {
         if (busca == null) return;
-        final java.util.List<Movimiento.Suceso> l = busca.movimiento.sucesos;
+        boolean alguno = false;
+        synchronized (busca.sucesos) { for (Movimiento.Suceso q : busca.sucesos) alguno |= q.tipo != Analisis.OTRO; }
+        resultados(!alguno);
+    }
+
+    /** otros: lo que cambio sin reconocerse, que casi siempre son luces. Se deja a la mano por si algo se escapo. */
+    private void resultados(final boolean otros) {
+        if (busca == null) return;
+        final java.util.List<Movimiento.Suceso> todos = busca.sucesos, l = new java.util.ArrayList<Movimiento.Suceso>();
+        juntar(todos, l, otros);
         lista = new BaseAdapter() {
-            private int n = l.size(); // la busqueda agrega desde otro hilo: solo cambia al avisar
-            @Override public void notifyDataSetChanged() { n = l.size(); super.notifyDataSetChanged(); }
-            @Override public int getCount() { return n; }
+            @Override public void notifyDataSetChanged() { juntar(todos, l, otros); super.notifyDataSetChanged(); }
+            @Override public int getCount() { return l.size(); }
             @Override public Object getItem(int i) { return l.get(i); }
             @Override public long getItemId(int i) { return i; }
             @Override public View getView(int i, View v, ViewGroup g) {
@@ -426,16 +439,25 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
                 }
                 Movimiento.Suceso s = l.get(i);
                 ((ImageView) f.getChildAt(0)).setImageBitmap((Bitmap) s.miniatura);
+                ((TextView) f.getChildAt(1)).setTextColor(s.tipo == Analisis.OTRO ? 0xFFE8ECEE : LineaTiempo.COLORES[s.tipo]);
                 int d = s.fin - s.ini;
-                ((TextView) f.getChildAt(1)).setText(reloj(s.ini) + "\n" + (d >= 60 ? d / 60 + " min " + d % 60 + " s" : d + " s"));
+                ((TextView) f.getChildAt(1)).setText(reloj(s.ini) + "\n" + (s.tipo == Analisis.OTRO ? "" : Character.toUpperCase(UNO[s.tipo].charAt(0)) + UNO[s.tipo].substring(1) + " · ") + (d >= 60 ? d / 60 + " min " + d % 60 + " s" : d + " s"));
                 return f;
             }
         };
-        AlertDialog d = new AlertDialog.Builder(app).setTitle("Movimientos").setAdapter(lista, new DialogInterface.OnClickListener() {
+        AlertDialog d = new AlertDialog.Builder(app).setTitle(otros ? "Cambios sin reconocer" : "Reconocidos").setAdapter(lista, new DialogInterface.OnClickListener() {
             @Override public void onClick(DialogInterface x, int i) { if (camara != null) ir(Math.max(0, l.get(i).ini - 2), false); }
-        }).setNegativeButton("Cerrar", null).create();
-        d.setOnDismissListener(new DialogInterface.OnDismissListener() { @Override public void onDismiss(DialogInterface x) { lista = null; } });
+        }).setNegativeButton("Cerrar", null).setNeutralButton(otros ? "Ver reconocidos" : "Ver el resto", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface x, int i) { ui.post(new Runnable() { @Override public void run() { resultados(!otros); } }); }
+        }).create();
+        final BaseAdapter mia = lista; // al pasar de una lista a otra, la nueva ya esta puesta cuando se cierra la anterior
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() { @Override public void onDismiss(DialogInterface x) { if (lista == mia) lista = null; } });
         d.show();
+    }
+
+    private static void juntar(java.util.List<Movimiento.Suceso> todos, java.util.List<Movimiento.Suceso> l, boolean otros) {
+        l.clear();
+        synchronized (todos) { for (Movimiento.Suceso q : todos) if ((q.tipo == Analisis.OTRO) == otros) l.add(q); }
     }
 
     private interface Tarea { Exportador.Resultado hacer(Exportador.Avance a) throws IOException; }
