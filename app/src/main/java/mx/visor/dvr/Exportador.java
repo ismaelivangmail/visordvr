@@ -9,7 +9,6 @@ import android.media.MediaMuxer;
 import android.net.Uri;
 import android.provider.MediaStore;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -23,6 +22,8 @@ class Exportador implements Rtsp.Salida {
     private final Dvr dvr;
     private final Avance avance;
     private final int giro;
+    private final float proporcion;
+    private int ancho, alto;
     private final long duracion;
     private final File archivo;
     private MediaMuxer mp4;
@@ -30,14 +31,14 @@ class Exportador implements Rtsp.Salida {
     private long primero = -1, ultimo = -1, llego = -1;
     private boolean cancelado;
 
-    private Exportador(Context c, Dvr d, int giro, int segundos, Avance a) {
-        dvr = d; this.giro = giro; duracion = segundos * 1000000L; avance = a;
+    private Exportador(Context c, Dvr d, int giro, float proporcion, int segundos, Avance a) {
+        dvr = d; this.giro = giro; this.proporcion = proporcion; duracion = segundos * 1000000L; avance = a;
         archivo = new File(c.getCacheDir(), "fragmento.mp4");
     }
 
     /** Devuelve el video guardado; null si se cancelo. Usarlo fuera del hilo de la interfaz. */
-    static Resultado guardar(Context c, Dvr d, Grabaciones.Dia dia, int desde, int hasta, int giro, Avance a) throws IOException {
-        Exportador e = new Exportador(c, d, giro, hasta - desde, a);
+    static Resultado guardar(Context c, Dvr d, Grabaciones.Dia dia, int desde, int hasta, int giro, float proporcion, Avance a) throws IOException {
+        Exportador e = new Exportador(c, d, giro, proporcion, hasta - desde, a);
         try {
             if (!d.sinDescarga) {
                 try { new Descarga(d).bajar(dia, desde, hasta, e); }
@@ -71,6 +72,8 @@ class Exportador implements Rtsp.Salida {
         if (b != null) f.setByteBuffer("csd-1", ByteBuffer.wrap(b));
         mp4 = new MediaMuxer(archivo.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
         mp4.setOrientationHint(giro);
+        ancho = w;
+        alto = h;
         pista = mp4.addTrack(f);
         mp4.start();
     }
@@ -110,12 +113,7 @@ class Exportador implements Rtsp.Salida {
         if (u == null) throw new IOException("No se pudo guardar en la galería.");
         try {
             OutputStream o = r.openOutputStream(u);
-            FileInputStream in = new FileInputStream(archivo);
-            try {
-                byte[] b = new byte[65536];
-                int k;
-                while ((k = in.read(b)) > 0) o.write(b, 0, k);
-            } finally { in.close(); o.close(); }
+            try { Mp4.copiar(archivo, o, ancho, alto, proporcion); } finally { o.close(); }
             v.clear();
             v.put("is_pending", 0);
             r.update(u, v, null, null);

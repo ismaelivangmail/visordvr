@@ -570,6 +570,8 @@ public class Principal extends Activity {
         if (i >= 0 && i < l.size()) ampliar(l.get(i));
     }
 
+    float proporcion(int canal) { return ajustes.proporcion(canal); }
+
     int giro(int canal) { return ajustes.giro(canal); }
 
     boolean guardaVideos() { return Build.VERSION.SDK_INT >= 29 && !tele; }

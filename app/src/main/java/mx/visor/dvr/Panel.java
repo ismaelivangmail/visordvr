@@ -323,13 +323,14 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         final AlertDialog v = new AlertDialog.Builder(app).setTitle("Guardando video").setMessage("Empezando…")
             .setNegativeButton("Cancelar", null).setCancelable(false).show();
         final int giro = app.giro(d.canal);
+        final float proporcion = app.proporcion(d.canal);
         final Handler principal = new Handler(Looper.getMainLooper()); // aunque se cierre el panel, avisa
         new Thread() {
             @Override public void run() {
                 Exportador.Resultado u = null;
                 String mal = null;
                 try {
-                    u = Exportador.guardar(app.getApplicationContext(), dvr, d, a, b, giro, new Exportador.Avance() {
+                    u = Exportador.guardar(app.getApplicationContext(), dvr, d, a, b, giro, proporcion, new Exportador.Avance() {
                         @Override public boolean sigue(final int p) {
                             principal.post(new Runnable() { @Override public void run() { if (v.isShowing()) v.setMessage(p + " %"); } });
                             return v.isShowing();
