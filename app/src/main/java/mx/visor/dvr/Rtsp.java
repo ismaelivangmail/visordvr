@@ -119,7 +119,8 @@ class Rtsp {
             int canal = in.readUnsignedByte(), n = in.readUnsignedShort();
             byte[] p = new byte[n];
             in.readFully(p);
-            if (canal == canalVideo) { paquetes++; rtp(p, n); } else otros++;
+            if (canal == canalVideo) { paquetes++; rtp(p, n); }
+            else { otros++; if (grabado && canal == canalVideo + 1 && despedida(p)) throw new EOFException("Fin de la grabación"); }
             return null;
         }
         if (c == '\r' || c == '\n') return null;
@@ -137,6 +138,13 @@ class Rtsp {
             r.cuerpo = new String(b, "UTF-8");
         }
         return r.codigo == 0 ? null : r; // las peticiones del servidor se ignoran
+    }
+
+    /** RTCP BYE: el DVR avisa que termino. */
+    private static boolean despedida(byte[] p) {
+        for (int i = 0; i + 4 <= p.length; i += 4 + ((p[i + 2] & 255) << 8 | p[i + 3] & 255) * 4)
+            if ((p[i + 1] & 255) == 203) return true;
+        return false;
     }
 
     private Respuesta pedir(String metodo, String uri, String extra) throws IOException {
@@ -200,13 +208,25 @@ class Rtsp {
 
     /** Reproduce hasta que se cierre o falle. */
     void reproducir(int canal, boolean hd, boolean onvif, Salida destino) throws IOException {
+        reproducir(dvr.url(canal, hd) + (onvif ? "&unicast=true&proto=Onvif" : ""), destino);
+    }
+
+    private boolean grabado, corto;
+
+    /** Reproduce lo grabado entre dos segundos del dia. Al terminar lanza EOFException o SocketTimeoutException. */
+    void grabacion(Grabaciones.Dia d, int desde, int hasta, Salida destino) throws IOException {
+        grabado = true;
+        reproducir("rtsp://" + dvr.host + ":" + dvr.rtsp + "/cam/playback?channel=" + d.canal + "&starttime=" + d.hora(desde)
+            + "&endtime=" + d.hora(hasta), destino);
+    }
+
+    private void reproducir(String url, Salida destino) throws IOException {
         salida = destino;
-        String url = dvr.url(canal, hd) + (onvif ? "&unicast=true&proto=Onvif" : "");
         try {
             abrir();
             etapa = "Pidiendo el canal";
             Respuesta r = pedir("DESCRIBE", url, "Accept: application/sdp\r\n");
-            if (r.codigo != 200) throw new Dvr.Error("El DVR no entrega este canal (" + r.codigo + ")");
+            if (r.codigo != 200) throw new Dvr.Error((grabado ? "No hay grabación en ese momento (" : "El DVR no entrega este canal (") + r.codigo + ")");
             String base = r.una("Content-Base");
             if (base == null) base = url;
             String control = sdp(r.cuerpo);
@@ -238,8 +258,9 @@ class Rtsp {
                     String n = Dvr.elegir(r.todas("WWW-Authenticate"));
                     if (n != null) { reto = n; cuentaNonce = 0; }
                 }
-                if (cuadros == 0 && System.nanoTime() - inicio > 40000000000L)
-                    throw new Dvr.Error("Sin video reconocible. " + diagnostico());
+                if (cuadros == 0 && System.nanoTime() - inicio > (grabado ? 12 : 40) * 1000000000L)
+                    throw new Dvr.Error((grabado ? "No llegó la grabación. " : "Sin video reconocible. ") + diagnostico());
+                if (grabado && !corto && cuadros > 0) { corto = true; s.setSoTimeout(4000); } // al acabar, algunos solo callan
                 if (System.nanoTime() - aviso > espera * 400000000L) {
                     aviso = System.nanoTime();
                     enviar("GET_PARAMETER", base, "");

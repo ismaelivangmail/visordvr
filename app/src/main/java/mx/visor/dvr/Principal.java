@@ -77,6 +77,8 @@ public class Principal extends Activity {
     private ScrollView rollo;
     private Rejilla rejilla;
     private Button puntos;
+    private LinearLayout columna;
+    private Panel panel;
     private int desplazado;
 
     private final Runnable reintentar = new Runnable() { @Override public void run() { if (dvr == null && visible) conectar(true); } };
@@ -150,9 +152,9 @@ public class Principal extends Activity {
         if (f && dvr != null) pantalla();
     }
 
-    private int px(float v) { return Math.round(v * dp); }
+    int px(float v) { return Math.round(v * dp); }
 
-    private void aviso(String t) { Toast.makeText(this, t, Toast.LENGTH_LONG).show(); }
+    void aviso(String t) { Toast.makeText(this, t, Toast.LENGTH_LONG).show(); }
 
     // ---------- Pantalla de conexion ----------
     private GradientDrawable caja(int fondo, int borde, int grueso) {
@@ -164,7 +166,7 @@ public class Principal extends Activity {
     }
 
     /** Fondo con marco visible al enfocar con el control remoto. */
-    private StateListDrawable fondo(int color, int borde, int foco) {
+    StateListDrawable fondo(int color, int borde, int foco) {
         StateListDrawable s = new StateListDrawable();
         s.addState(new int[] {android.R.attr.state_focused}, caja(color, foco, 2));
         s.addState(new int[] {android.R.attr.state_pressed}, caja(color, foco, 2));
@@ -172,7 +174,7 @@ public class Principal extends Activity {
         return s;
     }
 
-    private TextView texto(String t, int sp, int color) {
+    TextView texto(String t, int sp, int color) {
         TextView v = new TextView(this);
         v.setText(t);
         v.setTextSize(sp);
@@ -200,7 +202,7 @@ public class Principal extends Activity {
         return t;
     }
 
-    private Button boton(String t, boolean fuerte) {
+    Button boton(String t, boolean fuerte) {
         Button b = new Button(this);
         b.setText(t);
         b.setAllCaps(false);
@@ -418,7 +420,7 @@ public class Principal extends Activity {
         autor.setSingleLine();
         autor.setPadding(px(8), 0, px(56), 0); // deja lugar al boton de opciones
         barra.addView(autor);
-        LinearLayout columna = new LinearLayout(this);
+        columna = new LinearLayout(this);
         columna.setOrientation(LinearLayout.VERTICAL);
         columna.addView(barra, new LinearLayout.LayoutParams(-1, px(52)));
         columna.addView(rollo, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -434,6 +436,8 @@ public class Principal extends Activity {
         visor.addView(puntos, p);
         visor.setFitsSystemWindows(true);
         setContentView(visor);
+        if (panel != null) panel.cerrar();
+        panel = new Panel(this, dvr);
         llenar();
         ui.removeCallbacks(depurar);
         if (!ajustes.p.getBoolean("depurado", false)) ui.postDelayed(depurar, 8000);
@@ -491,7 +495,8 @@ public class Principal extends Activity {
                 // Ampliada, los toques los atiende la camara: aqui solo llega el OK del control
                 @Override public void onClick(View v) { if (rejilla.una > 0) c.acercar(); else ampliar(canal); }
             });
-            c.alTocar = new Runnable() { @Override public void run() { ampliar(0); } };
+            c.alTocar = new Runnable() { @Override public void run() { panel.alternar(); } };
+            c.alTerminar = new Runnable() { @Override public void run() { panel.termino(); } };
             c.setOnLongClickListener(new View.OnLongClickListener() {
                 @Override public boolean onLongClick(View v) { opcionesCamara(c); return true; }
             });
@@ -523,6 +528,13 @@ public class Principal extends Activity {
         boolean ancha = tele || getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         barra.setVisibility(ancha ? View.GONE : View.VISIBLE);
         puntos.setAlpha(ancha ? 0.75f : 1);
+        ViewGroup lugar = ancha ? visor : columna;
+        if (panel.getParent() != lugar) {
+            if (panel.getParent() != null) ((ViewGroup) panel.getParent()).removeView(panel);
+            panel.acomodar(ancha);
+            if (ancha) visor.addView(panel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            else columna.addView(panel, new LinearLayout.LayoutParams(-1, -2));
+        }
         titulo.setText(rejilla.una > 0 ? nombres.get(rejilla.una - 1) : "Cámaras");
         pantalla();
         rejilla.requestLayout();
@@ -537,11 +549,13 @@ public class Principal extends Activity {
         activar();
         for (int i = 0; i < rejilla.getChildCount(); i++)
             if (rejilla.camara(i).canal == (canal > 0 ? canal : antes)) rejilla.getChildAt(i).requestFocus();
+        if (canal > 0) panel.abrir(ampliada()); else panel.cerrar();
         final int y = canal > 0 ? 0 : desplazado;
         rollo.post(new Runnable() { @Override public void run() { rollo.scrollTo(0, y); } });
-        if (canal > 0 && !ajustes.p.getBoolean("ayudaZoom", false)) {
-            ajustes.poner("ayudaZoom", true);
-            aviso(tele ? "OK acerca la imagen y las flechas la mueven. Atrás regresa." : "Pellizca o toca dos veces para acercar.");
+        if (canal > 0 && !ajustes.p.getBoolean("ayudaGrabacion", false)) {
+            ajustes.poner("ayudaGrabacion", true);
+            aviso(tele ? "Abajo: grabaciones. OK acerca la imagen. Atrás regresa."
+                : "Arrastra la línea de tiempo para ver lo grabado. Atrás regresa a las cámaras.");
         }
     }
 
@@ -552,7 +566,8 @@ public class Principal extends Activity {
 
     @Override public void onBackPressed() {
         Camara c = dvr == null ? null : ampliada();
-        if (c != null && c.cerca()) c.quitarZoom();
+        if (c != null && tele && panel.hasFocus()) panel.ocultar();
+        else if (c != null && c.cerca()) c.quitarZoom();
         else if (c != null) ampliar(0);
         else super.onBackPressed();
     }
@@ -565,7 +580,8 @@ public class Principal extends Activity {
                 return true;
             }
             Camara c = ampliada();
-            if (c != null && c.cerca() && !puntos.isFocused()) {
+            boolean enVideo = !puntos.isFocused() && !panel.hasFocus();
+            if (c != null && c.cerca() && enVideo) {
                 int dx = k == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : k == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
                 int dy = k == KeyEvent.KEYCODE_DPAD_UP ? -1 : k == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
                 if (dx != 0 || dy != 0) {
@@ -573,7 +589,11 @@ public class Principal extends Activity {
                     return true;
                 }
             }
-            if (rejilla.una > 0 && !puntos.isFocused() && (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            if (c != null && enVideo && k == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) panel.enfocar();
+                return true;
+            }
+            if (rejilla.una > 0 && enVideo && (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT)) {
                 if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
                     List<Integer> l = ajustes.ver(nombres.size());
                     int i = l.indexOf(rejilla.una) + (k == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1);
@@ -662,6 +682,7 @@ public class Principal extends Activity {
         r.add(new Runnable() {
             @Override public void run() {
                 for (int i = 0; i < rejilla.getChildCount(); i++) rejilla.camara(i).poner(false, false);
+                panel.cerrar();
                 soloManual = true;
                 formulario();
             }
@@ -739,6 +760,7 @@ public class Principal extends Activity {
     private void diagnostico() {
         StringBuilder s = new StringBuilder("Visor DVR " + Version.nombre(version()) + ", " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + "\n");
         for (int i = 0; i < rejilla.getChildCount(); i++) s.append("\n").append(rejilla.camara(i).informe()).append("\n");
+        s.append("\n").append(panel.diagnostico());
         final String t = s.toString();
         new AlertDialog.Builder(this).setTitle("Diagnóstico").setMessage(t).setNegativeButton("Cerrar", null)
             .setPositiveButton("Copiar", new DialogInterface.OnClickListener() {

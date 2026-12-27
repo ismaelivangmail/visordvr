@@ -15,7 +15,7 @@ import java.util.List;
 
 /** Recibe un canal y lo dibuja en una superficie con el decodificador del equipo. Reintenta solo. */
 class Reproductor implements Runnable, Rtsp.Salida {
-    static final int CONECTANDO = 0, VIVO = 1, SIN_SENAL = 2, ACCESO = 3;
+    static final int CONECTANDO = 0, VIVO = 1, SIN_SENAL = 2, ACCESO = 3, FIN = 4;
     interface Aviso {
         void estado(Reproductor r, int estado, String detalle);
         void medida(Reproductor r, int ancho, int alto);
@@ -40,10 +40,10 @@ class Reproductor implements Runnable, Rtsp.Salida {
     private volatile int fallas;
     private volatile String ultima = "", tardo = "";
 
-    /** En que paso va, para mostrarlo cuando no hay imagen. */
     /** Si alguna vez llego video, aunque no se haya podido mostrar. */
     volatile boolean llego;
 
+    /** En que paso va, para mostrarlo cuando no hay imagen. */
     String diagnostico() {
         Rtsp r = rtsp;
         return (hd ? "HD " : "SD ") + (onvif ? "ONVIF " : "") + (r == null ? "Sin iniciar" : r.diagnostico())
@@ -52,8 +52,16 @@ class Reproductor implements Runnable, Rtsp.Salida {
                 + (saltados > 0 ? ", saltados " + saltados : ""));
     }
     private String fallo;
+    // Grabaciones: null si es en vivo
+    final Grabaciones.Dia grabacion;
+    volatile int posicion;
+    private int desdeTramo;
+    private int[] tramo;
+    private long base; // reloj con que se marca el paso: la grabacion se muestra a velocidad normal
 
-    Reproductor(Dvr d, int canal, boolean hd, Surface s, Reproductor previo, long demora, Aviso a) {
+    Reproductor(Dvr d, int canal, boolean hd, Surface s, Reproductor previo, long demora, Aviso a, Grabaciones.Dia g, int desde) {
+        grabacion = g;
+        posicion = desde;
         dvr = d; this.canal = canal; this.hd = hd; superficie = s; aviso = a; this.demora = demora;
         anterior = previo == null ? null : previo.hilo;
         hilo = new Thread(this, "camara" + canal);
@@ -78,6 +86,7 @@ class Reproductor implements Runnable, Rtsp.Salida {
             Thread.sleep(demora);
             long espera = 700;
             nacimiento = System.nanoTime();
+            if (grabacion != null) { grabado(); return; }
             while (!fin) {
                 vivo = false;
                 fallo = null;
@@ -113,6 +122,49 @@ class Reproductor implements Runnable, Rtsp.Salida {
             }
         } catch (InterruptedException e) { /* parar() */
         } finally { soltar(); }
+    }
+
+    /** Reproduce desde "posicion" y sigue con el tramo siguiente hasta que se acaba el dia. */
+    private void grabado() throws InterruptedException {
+        int fallos = 0;
+        while (!fin) {
+            tramo = grabacion.tramo(posicion);
+            if (tramo == null) { decir(FIN, ""); return; }
+            desdeTramo = posicion = Math.max(posicion, tramo[0]);
+            base = 0;
+            vivo = false;
+            fallo = null;
+            String motivo = "Se cortó la conexión";
+            try {
+                rtsp = new Rtsp(dvr);
+                if (fin) return;
+                rtsp.grabacion(grabacion, desdeTramo, tramo[1], this);
+            } catch (Dvr.ErrorClave e) {
+                decir(ACCESO, "El DVR no permite ver grabaciones con este usuario");
+                return;
+            } catch (Dvr.Error e) {
+                motivo = e.getMessage();
+            } catch (IOException e) { /* asi termina tambien cuando se acaba el tramo */
+            } catch (RuntimeException e) {
+                motivo = "Falló el decodificador " + decodificador + " (" + e.getMessage() + ")";
+                porSoftware = !porSoftware;
+            } finally { soltar(); }
+            if (fin) return;
+            if (fallo != null) motivo = fallo;
+            ultima = motivo;
+            int sigue = vivo || grabacion.conocido ? Grabaciones.siguiente(desdeTramo, posicion, tramo) : -1;
+            if (sigue >= 0) { posicion = sigue; fallos = 0; }
+            else if (++fallos >= 3) { decir(SIN_SENAL, motivo); return; }
+            Thread.sleep(300);
+        }
+    }
+
+    /** Espera a que le toque a este cuadro segun su hora. */
+    private void turno(long us) {
+        long falta = us * 1000 - (System.nanoTime() - base);
+        if (base == 0 || falta > 2000000000L || falta < -1000000000L) base = System.nanoTime() - us * 1000;
+        else if (falta > 1000000) try { Thread.sleep(falta / 1000000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        posicion = Math.min(tramo[1], desdeTramo + (int) (us / 1000000));
     }
 
     /** La superficie admite un solo decodificador: hay que esperar al anterior aunque se pida parar. */
@@ -206,6 +258,7 @@ class Reproductor implements Runnable, Rtsp.Salida {
 
     @Override public void cuadro(byte[] b, int n, long us, boolean clave) throws IOException {
         llego = true;
+        if (grabacion != null && desdeTramo + us / 1000000 > tramo[1] + 2) { posicion = tramo[1]; throw new IOException("Fin del tramo"); }
         if (fin) throw new IOException("fin");
         if (salidas > 0) { grupo.clear(); tiempos.clear(); }
         else {
@@ -254,6 +307,7 @@ class Reproductor implements Runnable, Rtsp.Salida {
         while (true) {
             int i = codec.dequeueOutputBuffer(d, 0);
             if (i >= 0) {
+                if (grabacion != null) turno(d.presentationTimeUs);
                 codec.releaseOutputBuffer(i, true);
                 if (salidas++ == 0 && !enSoftware && !memoria.getBoolean("hwbien " + mime, false))
                     memoria.edit().putBoolean("hwbien " + mime, true).remove("hwmal " + mime).apply();

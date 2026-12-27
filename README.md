@@ -1,6 +1,7 @@
 # Visor DVR para Android y Google TV
 
-Muestra en el teléfono o la tele las cámaras de un DVR Dahua en la misma red.
+Muestra en el teléfono o la tele las cámaras de un DVR Dahua en la misma red,
+en vivo y grabadas (calendario y línea de tiempo).
 
 Cada cambio en `main` genera el APK y lo publica en **Releases**. El más nuevo siempre está en:
 

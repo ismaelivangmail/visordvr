@@ -21,7 +21,10 @@ import android.widget.TextView;
 class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Reproductor.Aviso {
     final int canal;
     int estado = Reproductor.CONECTANDO;
-    Runnable alMedir, alTocar;
+    Runnable alMedir, alTocar, alTerminar;
+    private Grabaciones.Dia grabacion;
+    private int desde;
+    private boolean pausada, cambiando;
     private final Zoom zoom = new Zoom();
     private final GestureDetector gestos;
     private final ScaleGestureDetector pellizco;
@@ -99,7 +102,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
                 return true;
             }
             @Override public boolean onSingleTapConfirmed(MotionEvent e) {
-                if (!zoom.cerca() && alTocar != null) alTocar.run(); // acercada, un toque no la cierra por accidente
+                if (alTocar != null) alTocar.run();
                 return true;
             }
             @Override public void onLongPress(MotionEvent e) { if (!pellizco.isInProgress()) performLongClick(); }
@@ -170,6 +173,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
     void poner(boolean activa, boolean ampliada) {
         this.activa = activa;
         if (this.ampliada != ampliada) quitarZoom();
+        if (!ampliada && grabacion != null) { detener(); grabacion = null; pausada = false; cambiando = true; }
         this.ampliada = ampliada;
         revisar(false);
         vigilar();
@@ -183,19 +187,49 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
 
     void revisar(boolean reiniciar) {
         boolean hd = ampliada || ajustes.hd(canal);
-        boolean debe = activa && superficie != null;
-        if (actual != null && (!debe || hd != hdActual || reiniciar)) {
-            actual.parar();
-            previo = actual;
-            actual = null;
-        }
+        boolean debe = activa && superficie != null && !(grabacion != null && pausada);
+        if (actual != null && (!debe || hd != hdActual || reiniciar)) detener();
         if (debe && actual == null) {
             hdActual = hd;
             estado(null, Reproductor.CONECTANDO, "");
-            actual = new Reproductor(dvr, canal, hd, superficie, previo, ampliada ? 0 : orden * 150L, this);
+            actual = new Reproductor(dvr, canal, hd, superficie, previo, ampliada ? 0 : orden * 150L, this, grabacion, desde);
             previo = null;
             vigilar();
         }
+    }
+
+    private void detener() {
+        if (actual == null) return;
+        if (actual.grabacion != null) desde = actual.posicion;
+        actual.parar();
+        previo = actual;
+        actual = null;
+    }
+
+    // ---------- Grabaciones ----------
+    boolean grabando() { return grabacion != null; }
+    boolean pausada() { return pausada; }
+    int posicion() { return actual != null && actual.grabacion != null ? actual.posicion : desde; }
+
+    void verGrabacion(Grabaciones.Dia g, int segundo) {
+        detener();
+        grabacion = g;
+        desde = segundo;
+        pausada = false;
+        cambiando = true;
+        revisar(false);
+    }
+
+    void pausar() { detener(); pausada = true; mensaje.setVisibility(INVISIBLE); }
+
+    void seguir() { pausada = false; revisar(false); }
+
+    void enVivo() {
+        detener();
+        grabacion = null;
+        pausada = false;
+        cambiando = true; // la imagen que quedo es de la grabacion: que no parezca en vivo
+        revisar(false);
     }
 
     Bitmap foto() {
@@ -211,9 +245,12 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
 
     @Override public void estado(Reproductor r, int e, String detalle) {
         if (r != actual && r != null) return;
+        if (e == Reproductor.FIN) { if (alTerminar != null) alTerminar.run(); return; }
         estado = e;
-        if (e == Reproductor.VIVO) huboImagen = true;
-        String t = e == Reproductor.VIVO || (e == Reproductor.CONECTANDO && huboImagen) ? ""
+        if (e == Reproductor.VIVO) { huboImagen = true; cambiando = false; }
+        String t = e == Reproductor.VIVO || (e == Reproductor.CONECTANDO && huboImagen && !cambiando) ? ""
+            : grabacion != null && e == Reproductor.CONECTANDO ? "Cargando grabación…"
+            : grabacion != null && e == Reproductor.SIN_SENAL ? detalle
             : e == Reproductor.CONECTANDO ? "Conectando…"
             : e == Reproductor.ACCESO ? detalle : "Sin señal. Reintentando…\n" + detalle;
         mensaje.setText(t);

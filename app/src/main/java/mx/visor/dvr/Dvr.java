@@ -108,7 +108,7 @@ class Dvr {
         return c;
     }
 
-    private String consultar(String uri) throws IOException {
+    String consultar(String uri) throws IOException {
         HttpURLConnection c = abrir(uri, null);
         int cod = c.getResponseCode();
         if (cod == 401) {
