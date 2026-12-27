@@ -8,7 +8,10 @@ import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.SurfaceTexture;
 import android.text.TextUtils;
+import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.ViewGroup;
@@ -18,7 +21,11 @@ import android.widget.TextView;
 class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Reproductor.Aviso {
     final int canal;
     int estado = Reproductor.CONECTANDO;
-    Runnable alMedir;
+    Runnable alMedir, alTocar;
+    private final Zoom zoom = new Zoom();
+    private final GestureDetector gestos;
+    private final ScaleGestureDetector pellizco;
+    private final String titulo;
     private final Dvr dvr;
     private final Ajustes ajustes;
     private final TextureView video;
@@ -49,6 +56,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
 
     Camara(Context c, Dvr d, Ajustes a, int canal, String texto, int orden) {
         super(c);
+        titulo = texto;
         dvr = d; ajustes = a; this.canal = canal; this.orden = orden;
         dp = getResources().getDisplayMetrics().density;
         setBackgroundColor(0xFF090B0D);
@@ -76,6 +84,75 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
         nombre.setBackgroundColor(0xCC090B0D);
         nombre.setPadding((int) (20 * dp), (int) (3 * dp), (int) (8 * dp), (int) (3 * dp));
         addView(nombre);
+        gestos = new GestureDetector(c, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent e) { return true; }
+            @Override public boolean onScroll(MotionEvent a, MotionEvent b, float dx, float dy) {
+                if (b.getPointerCount() > 1) return true;
+                zoom.mover(-dx, -dy);
+                aplicar();
+                return true;
+            }
+            @Override public boolean onDoubleTap(MotionEvent e) {
+                if (zoom.cerca()) zoom.quitar();
+                else zoom.hasta(3, e.getX() - getWidth() / 2f, e.getY() - getHeight() / 2f);
+                aplicar();
+                return true;
+            }
+            @Override public boolean onSingleTapConfirmed(MotionEvent e) {
+                if (!zoom.cerca() && alTocar != null) alTocar.run(); // acercada, un toque no la cierra por accidente
+                return true;
+            }
+            @Override public void onLongPress(MotionEvent e) { if (!pellizco.isInProgress()) performLongClick(); }
+        });
+        pellizco = new ScaleGestureDetector(c, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            private float px, py;
+            @Override public boolean onScaleBegin(ScaleGestureDetector d) { px = d.getFocusX(); py = d.getFocusY(); return true; }
+            @Override public boolean onScale(ScaleGestureDetector d) {
+                zoom.mover(d.getFocusX() - px, d.getFocusY() - py);
+                px = d.getFocusX();
+                py = d.getFocusY();
+                zoom.hasta(zoom.escala * d.getScaleFactor(), px - getWidth() / 2f, py - getHeight() / 2f);
+                aplicar();
+                return true;
+            }
+        });
+        pellizco.setQuickScaleEnabled(false);
+    }
+
+    // ---------- Zoom: solo con la camara ampliada ----------
+    @Override public boolean onTouchEvent(MotionEvent e) {
+        if (!ampliada) return super.onTouchEvent(e);
+        getParent().requestDisallowInterceptTouchEvent(true);
+        pellizco.onTouchEvent(e);
+        if (pellizco.isInProgress()) { // el pellizco ya mueve la imagen: que no la muevan dos a la vez
+            MotionEvent c = MotionEvent.obtain(e);
+            c.setAction(MotionEvent.ACTION_CANCEL);
+            gestos.onTouchEvent(c);
+            c.recycle();
+        } else gestos.onTouchEvent(e);
+        return true;
+    }
+
+    boolean cerca() { return ampliada && zoom.cerca(); }
+
+    void quitarZoom() { zoom.quitar(); aplicar(); }
+
+    /** Con el control remoto: 1x, 2x, 4x y de vuelta. */
+    void acercar() {
+        if (zoom.escala > 3.9f) zoom.quitar(); else zoom.hasta(zoom.escala < 1.9f ? 2 : 4, 0, 0);
+        aplicar();
+    }
+
+    /** Con el control remoto: dx y dy valen -1, 0 o 1. */
+    void mirar(int dx, int dy) { zoom.mover(-dx * getWidth() / 6f, -dy * getHeight() / 6f); aplicar(); }
+
+    private void aplicar() {
+        video.setScaleX(zoom.escala);
+        video.setScaleY(zoom.escala);
+        video.setTranslationX(zoom.x);
+        video.setTranslationY(zoom.y);
+        String t = zoom.cerca() ? titulo + "  " + String.format(java.util.Locale.US, "%.1fx", zoom.escala) : titulo;
+        if (!t.contentEquals(nombre.getText())) nombre.setText(t);
     }
 
     /** Ancho entre alto con que se ve, ya girada. */
@@ -92,6 +169,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
     /** activa: debe reproducir. ampliada: ocupa toda la pantalla, siempre en HD. */
     void poner(boolean activa, boolean ampliada) {
         this.activa = activa;
+        if (this.ampliada != ampliada) quitarZoom();
         this.ampliada = ampliada;
         revisar(false);
         vigilar();
@@ -171,6 +249,10 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
         video.setPivotX(vw / 2f);
         video.setPivotY(vh / 2f);
         video.setRotation(ajustes.giro(canal));
+        boolean v = ajustes.vertical(canal);
+        zoom.medidas(v ? vh : vw, v ? vw : vh, w, h);
+        video.setTranslationX(zoom.x);
+        video.setTranslationY(zoom.y);
         mensaje.layout(0, 0, w, h);
         nombre.layout(m, h - m - nombre.getMeasuredHeight(), m + nombre.getMeasuredWidth(), h - m);
     }

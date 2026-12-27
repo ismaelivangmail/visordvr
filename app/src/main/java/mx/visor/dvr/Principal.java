@@ -439,7 +439,7 @@ public class Principal extends Activity {
         if (!ajustes.p.getBoolean("depurado", false)) ui.postDelayed(depurar, 8000);
         if (tele && !ajustes.p.getBoolean("ayuda", false)) {
             ajustes.poner("ayuda", true);
-            aviso("OK amplía la cámara. Mantén OK para ver sus opciones.");
+            aviso("OK amplía la cámara y luego acerca. Mantén OK para ver sus opciones.");
         }
     }
 
@@ -488,8 +488,10 @@ public class Principal extends Activity {
         for (final int canal : ajustes.ver(nombres.size())) {
             final Camara c = new Camara(this, dvr, ajustes, canal, nombres.get(canal - 1), orden++);
             c.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { ampliar(rejilla.una > 0 ? 0 : canal); }
+                // Ampliada, los toques los atiende la camara: aqui solo llega el OK del control
+                @Override public void onClick(View v) { if (rejilla.una > 0) c.acercar(); else ampliar(canal); }
             });
+            c.alTocar = new Runnable() { @Override public void run() { ampliar(0); } };
             c.setOnLongClickListener(new View.OnLongClickListener() {
                 @Override public boolean onLongClick(View v) { opcionesCamara(c); return true; }
             });
@@ -537,10 +539,21 @@ public class Principal extends Activity {
             if (rejilla.camara(i).canal == (canal > 0 ? canal : antes)) rejilla.getChildAt(i).requestFocus();
         final int y = canal > 0 ? 0 : desplazado;
         rollo.post(new Runnable() { @Override public void run() { rollo.scrollTo(0, y); } });
+        if (canal > 0 && !ajustes.p.getBoolean("ayudaZoom", false)) {
+            ajustes.poner("ayudaZoom", true);
+            aviso(tele ? "OK acerca la imagen y las flechas la mueven. Atrás regresa." : "Pellizca o toca dos veces para acercar.");
+        }
+    }
+
+    private Camara ampliada() {
+        for (int i = 0; i < rejilla.getChildCount(); i++) if (rejilla.camara(i).canal == rejilla.una) return rejilla.camara(i);
+        return null;
     }
 
     @Override public void onBackPressed() {
-        if (dvr != null && rejilla.una > 0) ampliar(0);
+        Camara c = dvr == null ? null : ampliada();
+        if (c != null && c.cerca()) c.quitarZoom();
+        else if (c != null) ampliar(0);
         else super.onBackPressed();
     }
 
@@ -550,6 +563,15 @@ public class Principal extends Activity {
             if (k == KeyEvent.KEYCODE_MENU) {
                 if (e.getAction() == KeyEvent.ACTION_UP) opciones();
                 return true;
+            }
+            Camara c = ampliada();
+            if (c != null && c.cerca() && !puntos.isFocused()) {
+                int dx = k == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : k == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
+                int dy = k == KeyEvent.KEYCODE_DPAD_UP ? -1 : k == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
+                if (dx != 0 || dy != 0) {
+                    if (e.getAction() == KeyEvent.ACTION_DOWN) c.mirar(dx, dy);
+                    return true;
+                }
             }
             if (rejilla.una > 0 && !puntos.isFocused() && (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT)) {
                 if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
