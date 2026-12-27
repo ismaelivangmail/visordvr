@@ -28,8 +28,9 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     private final TextView hora;
     private final Button fecha, menos, pausa, mas, vivo, rapido, guardar;
     private final Dvr dvr;
-    private int marca = -1; // inicio del fragmento a guardar
-    private boolean guardando;
+    private int marca = -1; // donde empezo a grabar
+    private Exportador directo; // grabando en vivo
+    private String horaDirecto;
     private final LineaTiempo linea;
     private Camara camara;
     private Grabaciones.Dia dia;
@@ -70,7 +71,8 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         vivo = boton("En vivo", "Ver en vivo", new Runnable() { @Override public void run() { enVivo(); } });
         menos = boton("−30", "Retroceder treinta segundos", new Runnable() { @Override public void run() { brincar(-30); } });
         rapido = boton("1x", "Velocidad", new Runnable() { @Override public void run() { acelerar(); } });
-        guardar = boton("Guardar", "Guardar un fragmento de video", new Runnable() { @Override public void run() { marcar(); } });
+        guardar = boton("● Grabar", "Grabar video", new Runnable() { @Override public void run() { if (grabando()) detener(); else grabar(); } });
+        guardar.setTextColor(0xFFFF9384);
         pausa = boton("❚❚", "Pausa", new Runnable() { @Override public void run() { pausar(); } });
         mas = boton("+30", "Adelantar treinta segundos", new Runnable() { @Override public void run() { brincar(30); } });
         linea = new LineaTiempo(a, this);
@@ -120,8 +122,8 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
 
     /** punto: momento que se estaba viendo en otra camara, para seguir en el mismo. */
     void abrir(Camara c, long[] punto) {
+        detener();
         cancelar();
-        marca = -1;
         camara = c;
         dia = null;
         linea.dia(null, segundo());
@@ -148,6 +150,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     }
 
     void cerrar() {
+        detener();
         cancelar();
         camara = null;
         consulta++;
@@ -229,6 +232,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
             app.aviso(dia.tramos.isEmpty() ? "No hay grabaciones de ese día." : "No hay grabaciones después de esa hora.");
             return;
         }
+        detener(); // al saltar a otro momento, guarda lo que llevaba
         s = Math.max(s, t[0]);
         camara.verGrabacion(dia, s);
         linea.posicion(s);
@@ -238,8 +242,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     private void enVivo() {
         cancelar();
         if (camara == null) return;
-        marca = -1;
-        if (camara.grabando()) camara.enVivo();
+        if (camara.grabando()) { detener(); camara.enVivo(); }
         if (!esHoy()) { dia = null; linea.dia(null, segundo()); cargar(hoy(), -1, false); }
         mostrar();
     }
@@ -264,68 +267,73 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
 
     void noAcelera() { app.aviso("Tu DVR no permite ver las grabaciones más rápido."); mostrar(); }
 
-    /** Primer toque: inicio del fragmento. Segundo: fin, y se guarda. */
-    private void marcar() {
-        if (camara == null || !camara.grabando() || guardando) return;
-        int s = camara.posicion();
-        if (marca < 0) {
-            marca = s;
-            app.aviso("Inicio marcado. Avanza hasta el final y toca «Hasta aquí».");
-            mostrar();
-            return;
-        }
-        final int a = Math.min(marca, s), b = Math.max(marca, s);
-        if (b - a < 2) { marca = -1; app.aviso("Cancelado: el inicio y el final son el mismo momento."); mostrar(); return; }
-        if (b - a > 3600) { app.aviso("El máximo es una hora. Acerca el final al inicio."); return; }
-        final Grabaciones.Dia d = camara.grabacion();
-        camara.pausar();
-        String cuanto = ((b - a) / 60 > 0 ? (b - a) / 60 + " min " : "") + (b - a) % 60 + " s";
-        AlertDialog.Builder p = new AlertDialog.Builder(app).setTitle("Guardar de " + reloj(a) + " a " + reloj(b) + " (" + cuanto + ")");
-        // Solo hay que elegir si la camara esta girada o con otro formato: WhatsApp ignora esas anotaciones
-        final boolean ajustada = app.giro(d.canal) != 0 || app.proporcion(d.canal) > 0;
-        final int[] modo = {app.paraCompartir() ? 0 : 1};
-        if (ajustada) p.setSingleChoiceItems(new String[] {"Para WhatsApp: se ve bien en todos lados, tarda más",
-            "Original: calidad completa, más rápido"}, modo[0], new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface x, int i) { modo[0] = i; }
-            });
-        p.setPositiveButton("Guardar", new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface x, int i) {
-                    marca = -1;
-                    if (ajustada) app.paraCompartir(modo[0] == 0);
-                    exportar(d, a, b, ajustada && modo[0] == 0);
-                }
-            })
-            .setNeutralButton("Quitar marca", new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface x, int i) { marca = -1; mostrar(); }
-            })
-            .setNegativeButton("Seguir eligiendo", null).show();
+    private boolean grabando() { return marca >= 0 || directo != null; }
+
+    private void grabar() {
+        if (camara == null) return;
+        if (camara.grabando()) { marca = pendiente >= 0 ? pendiente : camara.posicion(); mostrar(); return; }
+        Exportador e = Exportador.enVivo(app.getApplicationContext(), app.giro(camara.canal), app.proporcion(camara.canal));
+        if (!camara.grabar(e)) { app.aviso("Espera a que aparezca la imagen."); return; }
+        directo = e;
+        horaDirecto = new Grabaciones.Dia(hoy(), camara.canal, null).hora(segundo());
         mostrar();
     }
 
-    private void exportar(final Grabaciones.Dia d, final int a, final int b, final boolean compatible) {
-        guardando = true;
+    /** Termina y guarda. Tambien se llama al saltar, cambiar de camara o salir: lo grabado no se pierde. */
+    void detener() {
+        if (camara == null || !grabando()) return;
+        final int canal = camara.canal;
+        final boolean compatible = app.paraCompartir() && (app.giro(canal) != 0 || app.proporcion(canal) > 0);
+        if (directo != null) {
+            final Exportador e = directo;
+            final String h = horaDirecto;
+            directo = null;
+            camara.grabar(null);
+            if (e.segundos() < 1) { app.aviso("La grabación fue demasiado corta."); e.limpiar(); mostrar(); return; }
+            exportar(new Tarea() {
+                @Override public Exportador.Resultado hacer(Exportador.Avance a) throws IOException {
+                    try { return e.terminar(app.getApplicationContext(), canal, h, compatible, a); } finally { e.limpiar(); }
+                }
+            });
+        } else {
+            final int s = camara.posicion(), a = Math.min(marca, s), b = Math.min(Math.max(marca, s), a + 3600);
+            final Grabaciones.Dia d = camara.grabacion();
+            marca = -1;
+            if (d == null || b - a < 2) { app.aviso("La grabación fue demasiado corta."); mostrar(); return; }
+            final int giro = app.giro(canal);
+            final float proporcion = app.proporcion(canal);
+            exportar(new Tarea() {
+                @Override public Exportador.Resultado hacer(Exportador.Avance v) throws IOException {
+                    return Exportador.guardar(app.getApplicationContext(), dvr, d, a, b, giro, proporcion, compatible, v);
+                }
+            });
+        }
+        mostrar();
+    }
+
+    private interface Tarea { Exportador.Resultado hacer(Exportador.Avance a) throws IOException; }
+
+    private void exportar(final Tarea t) {
         final AlertDialog v = new AlertDialog.Builder(app).setTitle("Guardando video").setMessage("Empezando…")
-            .setNegativeButton("Cancelar", null).setCancelable(false).show();
-        final int giro = app.giro(d.canal);
-        final float proporcion = app.proporcion(d.canal);
+            .setNegativeButton("Descartar", null).setCancelable(false).show();
         final Handler principal = new Handler(Looper.getMainLooper()); // aunque se cierre el panel, avisa
         new Thread() {
             @Override public void run() {
                 Exportador.Resultado u = null;
                 String mal = null;
                 try {
-                    u = Exportador.guardar(app.getApplicationContext(), dvr, d, a, b, giro, proporcion, compatible, new Exportador.Avance() {
+                    u = t.hacer(new Exportador.Avance() {
                         @Override public boolean sigue(final int p) {
                             principal.post(new Runnable() { @Override public void run() { if (v.isShowing()) v.setMessage(p + " %"); } });
                             return v.isShowing();
                         }
                     });
-                } catch (IOException e) { mal = e.getMessage(); }
+                } catch (IOException e) { mal = e.getMessage();
+                } catch (RuntimeException e) { mal = "Este equipo no pudo crear el video."; }
                 final Exportador.Resultado listo = u;
                 final String m = mal;
                 principal.post(new Runnable() {
                     @Override public void run() {
-                        guardando = false;
                         if (app.isDestroyed()) return;
                         boolean cancelado = !v.isShowing();
                         v.dismiss();
@@ -346,6 +354,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     /** La grabacion llego al final del dia. */
     void termino() {
         if (camara == null) return;
+        detener();
         if (esHoy()) { app.aviso("Se acabó lo grabado. De vuelta en vivo."); enVivo(); }
         else { camara.pausar(); app.aviso("Fin de las grabaciones de ese día."); mostrar(); }
     }
@@ -366,6 +375,8 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
             linea.posicion(s);
             texto(s);
         }
+        if (directo != null && directo.lleno()) { app.aviso("Se detuvo la grabación."); detener(); return; }
+        if (marca >= 0 && Math.abs(camara.posicion() - marca) >= 3600) { app.aviso("Llegó al máximo de una hora."); detener(); return; }
         long f = dia == null ? hoy() : dia.fecha;
         Calendar c = Grabaciones.calendario(f);
         String t = (f == hoy() ? "Hoy" : f == hoy() - 86400000L ? "Ayer"
@@ -375,11 +386,12 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         if (!p.contentEquals(pausa.getText())) { pausa.setText(p); pausa.setContentDescription(p.equals("▶") ? "Reproducir" : "Pausa"); }
         pausa.setEnabled(g);
         pausa.setAlpha(g ? 1 : 0.4f);
-        String x = camara.velocidad() + "x", q = marca < 0 ? "Guardar" : "Hasta aquí";
+        String x = camara.velocidad() + "x", q = "● Grabar";
+        if (grabando()) { int n = directo != null ? directo.segundos() : Math.abs(camara.posicion() - marca); q = String.format(Locale.US, "■ %d:%02d", n / 60, n % 60); }
         if (!x.contentEquals(rapido.getText())) rapido.setText(x);
-        if (!q.contentEquals(guardar.getText())) guardar.setText(q);
+        if (!q.contentEquals(guardar.getText())) { guardar.setText(q); guardar.setContentDescription(grabando() ? "Detener y guardar" : "Grabar video"); }
         rapido.setVisibility(g ? VISIBLE : GONE);
-        guardar.setVisibility(g && app.guardaVideos() ? VISIBLE : GONE);
+        guardar.setVisibility(app.guardaVideos() ? VISIBLE : GONE);
         if (marca < 0) linea.marcas(-1, -1);
         vivo.setTextColor(g ? 0xFFE8ECEE : 0xFF6FD09A);
         String v = g ? "En vivo" : "● En vivo";
@@ -461,7 +473,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
                     int s = camara.grabando() ? camara.posicion() : segundo();
                     if (cual == hoy() && !camara.grabando()) s = 0;
                     cancelar();
-                    marca = -1;
+                    detener();
                     app.aviso("Buscando grabaciones…");
                     cargar(cual, s, true);
                 }

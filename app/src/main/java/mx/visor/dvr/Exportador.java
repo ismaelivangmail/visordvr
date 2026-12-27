@@ -29,13 +29,15 @@ class Exportador implements Rtsp.Salida {
     private boolean dosPasos;
     private MediaMuxer mp4;
     private int pista = -1, cuadros;
-    private long primero = -1, ultimo = -1, llego = -1;
+    private volatile long ultimo = -1;
+    private long primero = -1, llego = -1;
     private boolean cancelado;
 
     private Exportador(Context c, Dvr d, int giro, float proporcion, int segundos, Avance a) {
         dvr = d; this.giro = giro; this.proporcion = proporcion; duracion = segundos * 1000000L; avance = a;
-        archivo = new File(c.getCacheDir(), "fragmento.mp4");
-        convertido = new File(c.getCacheDir(), "convertido.mp4");
+        String n = "video" + System.nanoTime(); // puede guardarse uno mientras se graba otro
+        archivo = new File(c.getCacheDir(), n + ".mp4");
+        convertido = new File(c.getCacheDir(), n + "b.mp4");
     }
 
     /** Devuelve el video guardado; null si se cancelo. Usarlo fuera del hilo de la interfaz. */
@@ -54,27 +56,62 @@ class Exportador implements Rtsp.Salida {
                 catch (Dvr.Error x) { throw x; }
                 catch (IOException x) { /* igual que arriba */ }
             }
-            boolean bien = e.cerrar();
-            if (e.cancelado) return null;
-            if (!bien) throw new IOException("No llegó video de ese momento.");
-            Resultado r = new Resultado();
             int debia = desde; // ultimo segundo grabado dentro de lo elegido
             for (Grabaciones.Clip q : dia.clips) if (q.ini < hasta && q.fin > debia) debia = Math.min(hasta, q.fin);
-            r.incompleto = dia.conocido && desde + e.llego / 1000000 < debia - 10;
-            boolean hecho = false;
-            if (compatible) try {
-                int fps = Math.max(5, Math.min(30, Math.round(e.cuadros * 1000000f / Math.max(1, e.ultimo))));
-                Conversor.convertir(e.archivo, e.convertido, giro, proporcion, fps, new Conversor.Avance() {
-                    @Override public boolean sigue(int p) { return a.sigue(50 + p / 2); }
-                });
-                hecho = true;
-            } catch (Conversor.Cancelado x) { return null;
-            } catch (IOException x) { r.sinConvertir = true; } // se guarda el original
-            r.video = e.publicar(c, dia.canal, dia.hora(desde), hecho);
+            boolean corto = dia.conocido && desde + e.llego / 1000000 < debia - 10;
+            Resultado r = e.terminar(c, dia.canal, dia.hora(desde), compatible, a);
+            if (r != null) r.incompleto = corto;
             return r;
         } catch (RuntimeException x) {
             throw new IOException("Este equipo no pudo crear el video.");
-        } finally { e.cerrar(); e.archivo.delete(); e.convertido.delete(); }
+        } finally { e.limpiar(); }
+    }
+
+    /** Graba lo que va llegando en vivo; se le mandan los cuadros con recibir() y se acaba con terminar(). */
+    static Exportador enVivo(Context c, int giro, float proporcion) {
+        Exportador e = new Exportador(c, null, giro, proporcion, 3600, new Avance() { @Override public boolean sigue(int p) { return true; } });
+        e.vivo = true;
+        return e;
+    }
+
+    private boolean vivo, lleno;
+    private byte[] cabeza;
+
+    /** Un problema al grabar no debe cortar la imagen: solo se deja de grabar. */
+    synchronized void recibir(byte[] d, int n, long us, boolean clave) {
+        if (lleno || mp4 == null) return;
+        try { cuadro(d, n, us, clave); } catch (IOException e) { lleno = true; } catch (RuntimeException e) { lleno = true; }
+    }
+
+    synchronized void recibirFormato(boolean h265, byte[] a, byte[] b, int w, int h) {
+        if (lleno || (mp4 != null && java.util.Arrays.equals(a, cabeza))) return; // se reconecto con el mismo formato
+        try { formato(h265, a, b, w, h); cabeza = a; } catch (IOException e) { lleno = true; } catch (RuntimeException e) { lleno = true; }
+    }
+
+    int segundos() { return ultimo < 0 ? 0 : (int) (ultimo / 1000000); }
+    boolean lleno() { return lleno; }
+
+    synchronized void limpiar() { lleno = true; cerrar(); archivo.delete(); convertido.delete(); }
+
+    /** Cierra el archivo, lo convierte si hace falta y lo pone en la galeria. null si se cancelo. */
+    synchronized Resultado terminar(Context c, int canal, String hora, boolean compatible, final Avance a) throws IOException {
+        lleno = true;
+        final boolean mitad = dosPasos;
+        boolean bien = cerrar();
+        if (cancelado) return null;
+        if (!bien) throw new IOException("No llegó video de ese momento.");
+        Resultado r = new Resultado();
+        boolean hecho = false;
+        if (compatible) try {
+            int fps = Math.max(5, Math.min(30, Math.round(cuadros * 1000000f / Math.max(1, ultimo))));
+            Conversor.convertir(archivo, convertido, giro, proporcion, fps, new Conversor.Avance() {
+                @Override public boolean sigue(int p) { return a.sigue(mitad ? 50 + p / 2 : p); }
+            });
+            hecho = true;
+        } catch (Conversor.Cancelado x) { return null;
+        } catch (IOException x) { r.sinConvertir = true; } // se guarda el original
+        r.video = publicar(c, canal, hora, hecho);
+        return r;
     }
 
     @Override public void formato(boolean h265, byte[] a, byte[] b, int w, int h) throws IOException {
@@ -92,7 +129,7 @@ class Exportador implements Rtsp.Salida {
 
     @Override public void cuadro(byte[] d, int n, long us, boolean clave) throws IOException {
         if (primero < 0) { if (!clave) return; primero = us; }
-        if (us > duracion) throw new Listo();
+        if (vivo ? ultimo > duracion : us > duracion) throw new Listo();
         // Donde no hubo grabacion no se deja la imagen congelada: se une con lo que sigue
         long t = ultimo < 0 ? 0 : ultimo + Math.max(1000, us - llego > 2000000 ? 500000 : us - llego);
         llego = us;

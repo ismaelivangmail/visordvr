@@ -89,6 +89,8 @@ public class Principal extends Activity {
         vigilar();
         ajustes = new Ajustes(this);
         Reproductor.memoria = ajustes.p;
+        File[] restos = getCacheDir().listFiles(); // videos a medias de otra vez
+        if (restos != null) for (File r : restos) if (r.getName().endsWith(".mp4")) r.delete();
         dp = getResources().getDisplayMetrics().density;
         UiModeManager m = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
         tele = m.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
@@ -138,6 +140,7 @@ public class Principal extends Activity {
 
     @Override protected void onStop() {
         visible = false;
+        if (dvr != null) panel.detener(); // guarda antes de apagar las camaras
         ui.removeCallbacks(reintentar);
         if (dvr != null) activar();
         super.onStop();
@@ -486,6 +489,7 @@ public class Principal extends Activity {
 
     /** Crea un cuadro por cada camara elegida. */
     private void llenar() {
+        panel.cerrar();
         for (int i = 0; i < rejilla.getChildCount(); i++) rejilla.camara(i).poner(false, false);
         rejilla.removeAllViews();
         rejilla.una = 0;
@@ -546,6 +550,7 @@ public class Principal extends Activity {
 
     private void ampliar(int canal) {
         final int antes = rejilla.una;
+        panel.detener();
         long[] punto = antes > 0 && canal > 0 ? panel.punto() : null; // antes de apagar la anterior
         if (antes == 0 && canal > 0) desplazado = rollo.getScrollY();
         rejilla.una = canal;
@@ -698,7 +703,7 @@ public class Principal extends Activity {
     private void opciones() {
         final boolean solo = ajustes.p.getBoolean("auto", false);
         List<String> t = new ArrayList<String>(Arrays.asList("Elegir cámaras", "Todas en SD", "Todas en HD",
-            solo ? "No conectar al abrir" : "Conectar al abrir", "Buscar actualizaciones", "Diagnóstico", "Desconectar"));
+            solo ? "No conectar al abrir" : "Conectar al abrir", paraCompartir() ? "Videos: para WhatsApp (cambiar)" : "Videos: originales (cambiar)", "Buscar actualizaciones", "Diagnóstico", "Desconectar"));
         List<Runnable> r = new ArrayList<Runnable>();
         r.add(new Runnable() { @Override public void run() { elegir(); } });
         r.add(new Runnable() { @Override public void run() { calidad(false); } });
@@ -710,12 +715,19 @@ public class Principal extends Activity {
                 aviso(si ? "La próxima vez se conectará solo. La contraseña queda guardada y cifrada." : "La próxima vez te pedirá conectar.");
             }
         });
+        r.add(new Runnable() {
+            @Override public void run() {
+                paraCompartir(!paraCompartir());
+                aviso(paraCompartir() ? "Los videos se guardarán girados y con su proporción, listos para WhatsApp. Tarda más."
+                    : "Los videos se guardarán tal como los graba el DVR, con calidad completa.");
+            }
+        });
         r.add(new Runnable() { @Override public void run() { buscarVersion(true); } });
         r.add(new Runnable() { @Override public void run() { diagnostico(); } });
         r.add(new Runnable() {
             @Override public void run() {
-                for (int i = 0; i < rejilla.getChildCount(); i++) rejilla.camara(i).poner(false, false);
                 panel.cerrar();
+                for (int i = 0; i < rejilla.getChildCount(); i++) rejilla.camara(i).poner(false, false);
                 soloManual = true;
                 formulario();
             }

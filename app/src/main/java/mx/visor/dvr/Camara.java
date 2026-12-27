@@ -231,6 +231,14 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
     }
 
     int velocidad() { return velocidad; }
+
+    /** Graba lo que llega en vivo; null deja de grabar. false si no hay imagen. */
+    boolean grabar(Exportador e) {
+        if (actual == null || (e != null && estado != Reproductor.VIVO)) return false;
+        actual.grabadora = e;
+        return true;
+    }
+
     Grabaciones.Dia grabacion() { return grabacion; }
 
     void velocidad(int v) {

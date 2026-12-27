@@ -215,6 +215,11 @@ class Reproductor implements Runnable, Rtsp.Salida {
     private byte[] csd0, csd1;
     private int ancho, alto;
     private boolean enSoftware;
+    volatile Exportador grabadora; // si se esta grabando lo que llega en vivo
+    private Exportador avisada;
+    // Ultimos cuadros en vivo: al grabar se empieza desde el ultimo completo, un poco antes del toque
+    private final List<byte[]> reciente = new ArrayList<byte[]>();
+    private final List<Long> recienteUs = new ArrayList<Long>();
     // Cuadros desde el ultimo completo, para no perderlos si hay que cambiar de decodificador
     private final List<byte[]> grupo = new ArrayList<byte[]>();
     private final List<Long> tiempos = new ArrayList<Long>();
@@ -223,6 +228,9 @@ class Reproductor implements Runnable, Rtsp.Salida {
         soltar();
         mime = h265 ? "video/hevc" : "video/avc";
         csd0 = c0; csd1 = c1; ancho = w; alto = h;
+        avisada = null;
+        reciente.clear();
+        recienteUs.clear();
         grupo.clear();
         tiempos.clear();
         abrirCodec(porSoftware || memoria.getBoolean("hwmal " + mime, false));
@@ -285,6 +293,19 @@ class Reproductor implements Runnable, Rtsp.Salida {
 
     @Override public void cuadro(byte[] b, int n, long us, boolean clave) throws IOException {
         llego = true;
+        Exportador e = grabadora;
+        if (e != null) {
+            if (e != avisada) {
+                e.recibirFormato(mime.equals("video/hevc"), csd0, csd1, ancho, alto);
+                avisada = e;
+                if (!clave) for (int i = 0; i < reciente.size(); i++) e.recibir(reciente.get(i), reciente.get(i).length, recienteUs.get(i), i == 0);
+            }
+            e.recibir(b, n, us, clave);
+        }
+        if (hd && grabacion == null) {
+            if (clave || reciente.size() > 300) { reciente.clear(); recienteUs.clear(); }
+            if (clave || !reciente.isEmpty()) { reciente.add(b); recienteUs.add(us); }
+        }
         if (grabacion != null && desdeTramo + us / 1000000 > tramo[1] + 2) { posicion = tramo[1]; throw new IOException("Fin del tramo"); }
         if (midiendo) { // si el DVR ignora la velocidad pedida, los cuadros llegan al paso normal
             long ya = System.nanoTime();
@@ -313,7 +334,7 @@ class Reproductor implements Runnable, Rtsp.Salida {
         try {
             meter(b, us, clave);
             if (salidas > 0 || entradas < 20 || s < 1.5) return;
-        } catch (IllegalStateException e) { // el sistema le quito el decodificador
+        } catch (IllegalStateException x) { // el sistema le quito el decodificador
             if (fin) throw new IOException("fin");
         }
         cambiarASoftware();
