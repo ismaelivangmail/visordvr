@@ -60,8 +60,9 @@ class Movimiento {
             if (frecuencia == null) frecuencia = new float[d.length];
             float umbral = Math.max(9, ruido * 4);
             int cambio = 0, utiles = 0;
+            boolean[] cosa = objetos(d, umbral, zonaAntes, zona, cols);
             for (int i = 0; i < d.length; i++) {
-                boolean c = d[i] > umbral;
+                boolean c = cosa[i];
                 if (!inquieta(i, cols)) { utiles++; if (c) cambio++; }
                 frecuencia[i] += ((c ? 1 : 0) - frecuencia[i]) * (vistos < 12 ? 0.15f : 0.04f);
             }
@@ -82,6 +83,75 @@ class Movimiento {
         todoAntes = todo;
         segAntes = seg;
         return r;
+    }
+
+    /** De lo que cambio, solo las manchas con borde definido: las luces se desvanecen poco a poco. */
+    private boolean[] objetos(float[] d, float umbral, int[] a, int[] b, int cols) {
+        int n = d.length, filas = n / cols;
+        boolean[] r = new boolean[n], visto = new boolean[n];
+        int[] pila = new int[n];
+        for (int k = 0; k < n; k++) {
+            if (visto[k] || d[k] <= umbral) continue;
+            int hay = 0, borde = 0, firme = 0;
+            visto[k] = true;
+            pila[hay++] = k;
+            for (int q = 0; q < hay; q++) { // pila guarda toda la mancha
+                int i = pila[q], x = i % cols, y = i / cols;
+                boolean orilla = false;
+                for (int v = 0; v < 4; v++) {
+                    int u = x + (v == 0 ? 1 : v == 1 ? -1 : 0), w = y + (v == 2 ? 1 : v == 3 ? -1 : 0);
+                    if (u < 0 || w < 0 || u >= cols || w >= filas) continue; // la orilla de la zona no dice nada
+                    int j = w * cols + u;
+                    if (d[j] <= umbral) orilla = true;
+                    else if (!visto[j]) { visto[j] = true; pila[hay++] = j; }
+                }
+                if (orilla) { borde++; if (!soloLuz(a, b, i, cols)) firme++; }
+            }
+            // Si llena la zona y no se le ve borde, se juzga por dentro
+            boolean si = borde >= 6 ? firme >= borde * 0.4f : false;
+            if (!si && hay > n * 0.5f) {
+                int dentro = 0;
+                for (int q = 0; q < hay; q++) if (!soloLuz(a, b, pila[q], cols)) dentro++;
+                si = dentro > hay * 0.4f;
+            }
+            if (si) for (int q = 0; q < hay; q++) r[pila[q]] = true;
+        }
+        return r;
+    }
+
+    /**
+     * Una luz aclara u oscurece pero conserva la textura; algo que pasa enfrente la tapa. Se ajusta el brillo
+     * de antes al de ahora alrededor de la celda y se ve cuanto queda sin explicar.
+     */
+    private boolean soloLuz(int[] a, int[] b, int i, int cols) {
+        return explica(a, b, i, cols) && explica(b, a, i, cols); // que llegue algo y que se vaya cuentan igual
+    }
+
+    private boolean explica(int[] a, int[] b, int i, int cols) {
+        if (Math.max(a[i], b[i]) > 244 * 4) return true; // deslumbrada: no hay textura que comparar
+        int x = i % cols, y = i / cols, filas = a.length / cols;
+        int x0 = Math.max(0, x - 2), x1 = Math.min(cols - 1, x + 2), y0 = Math.max(0, y - 2), y1 = Math.min(filas - 1, y + 2);
+        int w = x1 - x0 + 1, h = y1 - y0 + 1, n = w * h;
+        float cu = (x0 + x1) / 2f, cv = (y0 + y1) / 2f, ma = 0, mb = 0, au = 0, av = 0, bu = 0, bv = 0, uu = 0, vv = 0;
+        for (int v = y0; v <= y1; v++)
+            for (int u = x0; u <= x1; u++) {
+                float p = a[v * cols + u] / 4f, q = b[v * cols + u] / 4f, du = u - cu, dv = v - cv;
+                ma += p; mb += q; au += p * du; av += p * dv; bu += q * du; bv += q * dv; uu += du * du; vv += dv * dv;
+            }
+        ma /= n; mb /= n;
+        au /= Math.max(1, uu); bu /= Math.max(1, uu); av /= Math.max(1, vv); bv /= Math.max(1, vv);
+        // Sin la inclinacion suave de la luz queda la textura del piso, la pared o lo que haya
+        float saa = 0, sbb = 0, sab = 0;
+        for (int v = y0; v <= y1; v++)
+            for (int u = x0; u <= x1; u++) {
+                float p = a[v * cols + u] / 4f - ma - au * (u - cu) - av * (v - cv), q = b[v * cols + u] / 4f - mb - bu * (u - cu) - bv * (v - cv);
+                saa += p * p; sbb += q * q; sab += p * q;
+            }
+        saa /= n; sbb /= n; sab /= n;
+        float g = saa < 0.5f ? 1 : Math.max(0.2f, Math.min(5, sab / saa)); // cuanto se aclaro
+        float resto = sbb - 2 * g * sab + g * g * saa; // lo que la luz no explica
+        float limite = Math.max(4, ruido * 1.5f) * Math.max(1, Math.min(2.5f, Math.max(g, (mb + 8) / (ma + 8))));
+        return resto < limite * limite;
     }
 
     /** Celda que cambia casi siempre, o que esta junto a una: los numeros vecinos de un reloj tambien cambian. */
