@@ -212,10 +212,12 @@ class Rtsp {
     }
 
     private boolean grabado, corto;
+    private int escala = 1;
 
     /** Reproduce lo grabado entre dos segundos del dia. Al terminar lanza EOFException o SocketTimeoutException. */
-    void grabacion(Grabaciones.Dia d, int desde, int hasta, Salida destino) throws IOException {
+    void grabacion(Grabaciones.Dia d, int desde, int hasta, int velocidad, Salida destino) throws IOException {
         grabado = true;
+        escala = velocidad;
         reproducir("rtsp://" + dvr.host + ":" + dvr.rtsp + "/cam/playback?channel=" + d.canal + "&starttime=" + d.hora(desde)
             + "&endtime=" + d.hora(hasta), destino);
     }
@@ -246,7 +248,7 @@ class Rtsp {
                 if (m.find()) espera = Math.max(10, Integer.parseInt(m.group(1)));
                 sesion = ses.split(";")[0].trim();
             }
-            r = pedir("PLAY", base, "Range: npt=0.000-\r\n");
+            r = pedir("PLAY", base, "Range: npt=0.000-\r\n" + (escala > 1 ? "Scale: " + escala + ".0\r\n" : ""));
             if (r.codigo != 200) throw new Dvr.Error("El DVR no inició el video (" + r.codigo + ")");
             long aviso = System.nanoTime();
             inicio = aviso;
@@ -402,7 +404,7 @@ class Rtsp {
         salida.cuadro(b, b.length, Math.max(0, (t - primera) * 100 / 9), k);
     }
 
-    private static byte[] unir(byte[]... l) {
+    static byte[] unir(byte[]... l) {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         for (byte[] b : l) { o.write(INICIO, 0, 4); o.write(b, 0, b.length); }
         return o.toByteArray();

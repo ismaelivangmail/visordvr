@@ -9,6 +9,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -496,6 +497,8 @@ public class Principal extends Activity {
                 @Override public void onClick(View v) { if (rejilla.una > 0) c.acercar(); else ampliar(canal); }
             });
             c.alTocar = new Runnable() { @Override public void run() { panel.alternar(); } };
+            c.alNoAcelerar = new Runnable() { @Override public void run() { panel.noAcelera(); } };
+            c.alDeslizar = new Camara.Deslizar() { @Override public void hacia(int lado) { vecina(lado); } };
             c.alTerminar = new Runnable() { @Override public void run() { panel.termino(); } };
             c.setOnLongClickListener(new View.OnLongClickListener() {
                 @Override public boolean onLongClick(View v) { opcionesCamara(c); return true; }
@@ -543,13 +546,14 @@ public class Principal extends Activity {
 
     private void ampliar(int canal) {
         final int antes = rejilla.una;
+        long[] punto = antes > 0 && canal > 0 ? panel.punto() : null; // antes de apagar la anterior
         if (antes == 0 && canal > 0) desplazado = rollo.getScrollY();
         rejilla.una = canal;
         acomodar();
         activar();
         for (int i = 0; i < rejilla.getChildCount(); i++)
             if (rejilla.camara(i).canal == (canal > 0 ? canal : antes)) rejilla.getChildAt(i).requestFocus();
-        if (canal > 0) panel.abrir(ampliada()); else panel.cerrar();
+        if (canal > 0) panel.abrir(ampliada(), punto); else panel.cerrar();
         final int y = canal > 0 ? 0 : desplazado;
         rollo.post(new Runnable() { @Override public void run() { rollo.scrollTo(0, y); } });
         if (canal > 0 && !ajustes.p.getBoolean("ayudaGrabacion", false)) {
@@ -557,6 +561,30 @@ public class Principal extends Activity {
             aviso(tele ? "Abajo: grabaciones. OK acerca la imagen. Atrás regresa."
                 : "Arrastra la línea de tiempo para ver lo grabado. Atrás regresa a las cámaras.");
         }
+    }
+
+    /** Pasa a la camara anterior (-1) o siguiente (1), en el mismo momento si se veia una grabacion. */
+    private void vecina(int lado) {
+        List<Integer> l = ajustes.ver(nombres.size());
+        int i = l.indexOf(rejilla.una) + lado;
+        if (i >= 0 && i < l.size()) ampliar(l.get(i));
+    }
+
+    int giro(int canal) { return ajustes.giro(canal); }
+
+    boolean guardaVideos() { return Build.VERSION.SDK_INT >= 29 && !tele; }
+
+    void guardado(final Uri u, boolean incompleto) {
+        new AlertDialog.Builder(this).setTitle(incompleto ? "Video guardado incompleto" : "Video guardado")
+            .setMessage((incompleto ? "El DVR cortó antes del final; revisa hasta dónde llegó y repite el resto. " : "") + "Está en tu galería, en la carpeta Visor DVR.")
+            .setPositiveButton("Compartir", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int i) {
+                    Intent e = new Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, u)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    e.setClipData(ClipData.newRawUri("", u));
+                    startActivity(Intent.createChooser(e, "Compartir video"));
+                }
+            }).setNegativeButton("Cerrar", null).show();
     }
 
     private Camara ampliada() {
@@ -595,9 +623,7 @@ public class Principal extends Activity {
             }
             if (rejilla.una > 0 && enVideo && (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT)) {
                 if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
-                    List<Integer> l = ajustes.ver(nombres.size());
-                    int i = l.indexOf(rejilla.una) + (k == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1);
-                    if (i >= 0 && i < l.size()) ampliar(l.get(i));
+                    vecina(k == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1);
                 }
                 return true;
             }

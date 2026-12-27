@@ -23,6 +23,15 @@ class LineaTiempo extends View {
     private int limite = Grabaciones.DIA;
     private final Runnable confirmar = new Runnable() { @Override public void run() { teclas = false; aviso.elegido((int) centro); } };
     private boolean teclas;
+    private int marcaA = -1, marcaB = -1;
+
+    /** Fragmento elegido para guardar; -1 quita la marca. */
+    void marcas(int a, int b) {
+        if (a == marcaA && b == marcaB) return;
+        marcaA = a;
+        marcaB = b;
+        invalidate();
+    }
 
     LineaTiempo(Context c, Aviso a) {
         super(c);
@@ -81,6 +90,14 @@ class LineaTiempo extends View {
                     p.setColor(q.evento ? 0xFFF0B64A : 0xFF3F8F96);
                     c.drawRect(Math.max(0, i), arriba, Math.min(w, f), abajo, p);
                 }
+        if (marcaA >= 0) {
+            float i = x0 + (Math.min(marcaA, marcaB) - centro) * k, f = x0 + (Math.max(marcaA, marcaB) - centro) * k;
+            p.setColor(0x66FFFFFF);
+            c.drawRect(Math.max(0, i), arriba, Math.min(w, Math.max(f, i + dp)), abajo, p);
+            p.setColor(0xFFFF9384);
+            c.drawRect(i - dp, arriba, i + dp, abajo, p);
+            c.drawRect(f - dp, arriba, f + dp, abajo, p);
+        }
         int[] pasos = {60, 300, 600, 1800, 3600, 7200, 10800, 21600};
         int paso = pasos[pasos.length - 1];
         for (int i = pasos.length - 1; i >= 0; i--) if (pasos[i] * k >= 52 * dp) paso = pasos[i];

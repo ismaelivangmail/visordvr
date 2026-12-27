@@ -52,6 +52,20 @@ class Grabaciones {
             return null;
         }
 
+        /** Inicio del evento anterior o siguiente; si solo hay grabacion continua, del tramo. -1 si no hay. */
+        int salto(int s, boolean adelante) {
+            List<Integer> l = new ArrayList<Integer>();
+            int fin = -100;
+            for (Clip c : clips) if (c.evento) { if (c.ini > fin + 10) l.add(c.ini); fin = Math.max(fin, c.fin); }
+            if (l.isEmpty() && conocido) for (int[] t : tramos) l.add(t[0]);
+            int r = -1;
+            for (int i : l) {
+                if (adelante && i > s + 1) return i;
+                if (!adelante && i < s - 4) r = i; // con margen, para poder seguir hacia atras
+            }
+            return r;
+        }
+
         String hora(int s) {
             Calendar c = calendario(fecha);
             s = Math.max(0, Math.min(DIA - 1, s));

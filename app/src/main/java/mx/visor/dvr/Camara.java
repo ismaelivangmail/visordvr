@@ -21,7 +21,10 @@ import android.widget.TextView;
 class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Reproductor.Aviso {
     final int canal;
     int estado = Reproductor.CONECTANDO;
-    Runnable alMedir, alTocar, alTerminar;
+    Runnable alMedir, alTocar, alTerminar, alNoAcelerar;
+    interface Deslizar { void hacia(int lado); }
+    Deslizar alDeslizar;
+    private int velocidad = 1;
     private Grabaciones.Dia grabacion;
     private int desde;
     private boolean pausada, cambiando;
@@ -93,6 +96,13 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
                 if (b.getPointerCount() > 1) return true;
                 zoom.mover(-dx, -dy);
                 aplicar();
+                return true;
+            }
+            @Override public boolean onFling(MotionEvent a, MotionEvent b, float vx, float vy) {
+                if (a == null || zoom.cerca() || alDeslizar == null) return false;
+                float dx = b.getX() - a.getX();
+                if (Math.abs(dx) < 70 * dp || Math.abs(dx) < 2 * Math.abs(b.getY() - a.getY()) || Math.abs(vx) < 300 * dp) return false;
+                alDeslizar.hacia(dx < 0 ? 1 : -1);
                 return true;
             }
             @Override public boolean onDoubleTap(MotionEvent e) {
@@ -173,7 +183,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
     void poner(boolean activa, boolean ampliada) {
         this.activa = activa;
         if (this.ampliada != ampliada) quitarZoom();
-        if (!ampliada && grabacion != null) { detener(); grabacion = null; pausada = false; cambiando = true; }
+        if (!ampliada && grabacion != null) { detener(); grabacion = null; pausada = false; velocidad = 1; cambiando = true; }
         this.ampliada = ampliada;
         revisar(false);
         vigilar();
@@ -192,7 +202,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
         if (debe && actual == null) {
             hdActual = hd;
             estado(null, Reproductor.CONECTANDO, "");
-            actual = new Reproductor(dvr, canal, hd, superficie, previo, ampliada ? 0 : orden * 150L, this, grabacion, desde);
+            actual = new Reproductor(dvr, canal, hd, superficie, previo, ampliada ? 0 : orden * 150L, this, grabacion, desde, grabacion == null ? 1 : velocidad);
             previo = null;
             vigilar();
         }
@@ -220,6 +230,16 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
         revisar(false);
     }
 
+    int velocidad() { return velocidad; }
+    Grabaciones.Dia grabacion() { return grabacion; }
+
+    void velocidad(int v) {
+        if (v == velocidad) return;
+        detener();
+        velocidad = v;
+        revisar(false);
+    }
+
     void pausar() { detener(); pausada = true; mensaje.setVisibility(INVISIBLE); }
 
     void seguir() { pausada = false; revisar(false); }
@@ -228,6 +248,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
         detener();
         grabacion = null;
         pausada = false;
+        velocidad = 1;
         cambiando = true; // la imagen que quedo es de la grabacion: que no parezca en vivo
         revisar(false);
     }
@@ -245,6 +266,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
 
     @Override public void estado(Reproductor r, int e, String detalle) {
         if (r != actual && r != null) return;
+        if (e == Reproductor.LENTO) { velocidad(1); if (alNoAcelerar != null) alNoAcelerar.run(); return; }
         if (e == Reproductor.FIN) { if (alTerminar != null) alTerminar.run(); return; }
         estado = e;
         if (e == Reproductor.VIVO) { huboImagen = true; cambiando = false; }

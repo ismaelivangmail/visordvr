@@ -25,6 +25,8 @@ class Dvr {
 
     String host = "", usuario = "admin", clave = "";
     int rtsp = 554, http = 80;
+    // Lo que se aprende de este equipo al usarlo
+    volatile boolean sinDescarga, sinEscala;
 
     String url(int canal, boolean hd) {
         return "rtsp://" + host + ":" + rtsp + "/cam/realmonitor?channel=" + canal + "&subtype=" + (hd ? 0 : 1);
@@ -108,18 +110,21 @@ class Dvr {
         return c;
     }
 
-    String consultar(String uri) throws IOException {
+    /** Abre una direccion del DVR con la cuenta puesta; ya se puede leer la respuesta. */
+    HttpURLConnection pedir(String uri) throws IOException {
         HttpURLConnection c = abrir(uri, null);
+        if (c.getResponseCode() != 401) return c;
+        List<String> retos = new ArrayList<String>();
+        for (Map.Entry<String, List<String>> e : c.getHeaderFields().entrySet())
+            if ("WWW-Authenticate".equalsIgnoreCase(e.getKey())) retos.addAll(e.getValue());
+        c.disconnect();
+        if (retos.isEmpty()) throw new Error("Sin acceso");
+        return abrir(uri, autorizacion(elegir(retos), "GET", uri, 1));
+    }
+
+    String consultar(String uri) throws IOException {
+        HttpURLConnection c = pedir(uri);
         int cod = c.getResponseCode();
-        if (cod == 401) {
-            List<String> retos = new ArrayList<String>();
-            for (Map.Entry<String, List<String>> e : c.getHeaderFields().entrySet())
-                if ("WWW-Authenticate".equalsIgnoreCase(e.getKey())) retos.addAll(e.getValue());
-            c.disconnect();
-            if (retos.isEmpty()) throw new Error("Sin acceso");
-            c = abrir(uri, autorizacion(elegir(retos), "GET", uri, 1));
-            cod = c.getResponseCode();
-        }
         InputStream in = cod < 400 ? c.getInputStream() : c.getErrorStream();
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         byte[] b = new byte[4096];

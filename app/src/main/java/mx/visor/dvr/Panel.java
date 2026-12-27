@@ -1,6 +1,7 @@
 package mx.visor.dvr;
 
 import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -12,6 +13,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.io.IOException;
 import java.util.Calendar;
 import java.util.Locale;
 
@@ -22,9 +24,12 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     private final Principal app;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Grabaciones grabaciones;
-    private final LinearLayout arriba, abajo;
+    private final LinearLayout arriba, abajo, extra;
     private final TextView hora;
-    private final Button fecha, menos, pausa, mas, vivo;
+    private final Button fecha, menos, pausa, mas, vivo, antes, luego, rapido, guardar;
+    private final Dvr dvr;
+    private int marca = -1; // inicio del fragmento a guardar
+    private boolean guardando;
     private final LineaTiempo linea;
     private Camara camara;
     private Grabaciones.Dia dia;
@@ -49,6 +54,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     Panel(Principal a, Dvr d) {
         super(a);
         app = a;
+        dvr = d;
         grabaciones = new Grabaciones(d);
         setOrientation(VERTICAL);
         setPadding(a.px(8), a.px(6), a.px(8), a.px(6));
@@ -57,14 +63,20 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         arriba.setGravity(Gravity.CENTER_VERTICAL);
         abajo = new LinearLayout(a);
         abajo.setGravity(Gravity.CENTER);
+        extra = new LinearLayout(a);
+        extra.setGravity(Gravity.CENTER);
         fecha = boton("Hoy ▾", "Elegir fecha", new Runnable() { @Override public void run() { calendario(); } });
         hora = a.texto("", 17, 0xFFE8ECEE);
         hora.setGravity(Gravity.CENTER);
         hora.setSingleLine();
         vivo = boton("En vivo", "Ver en vivo", new Runnable() { @Override public void run() { enVivo(); } });
-        menos = boton("−10 s", "Retroceder diez segundos", new Runnable() { @Override public void run() { brincar(-10); } });
+        menos = boton("−30", "Retroceder treinta segundos", new Runnable() { @Override public void run() { brincar(-30); } });
+        antes = boton("|◀", "Evento anterior", new Runnable() { @Override public void run() { evento(false); } });
+        luego = boton("▶|", "Evento siguiente", new Runnable() { @Override public void run() { evento(true); } });
+        rapido = boton("1x", "Velocidad", new Runnable() { @Override public void run() { acelerar(); } });
+        guardar = boton("Guardar video", "Guardar un fragmento", new Runnable() { @Override public void run() { marcar(); } });
         pausa = boton("❚❚", "Pausa", new Runnable() { @Override public void run() { pausar(); } });
-        mas = boton("+10 s", "Adelantar diez segundos", new Runnable() { @Override public void run() { brincar(10); } });
+        mas = boton("+30", "Adelantar treinta segundos", new Runnable() { @Override public void run() { brincar(30); } });
         linea = new LineaTiempo(a, this);
         setVisibility(GONE);
         acomodar(false);
@@ -85,29 +97,47 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         removeAllViews();
         arriba.removeAllViews();
         abajo.removeAllViews();
+        extra.removeAllViews();
         setBackgroundColor(ancha ? 0xD912161A : 0xFF12161A);
-        LayoutParams crece = new LayoutParams(0, -2, 1), sep = new LayoutParams(-2, -2);
-        sep.setMargins(app.px(3), 0, app.px(3), 0);
+        LayoutParams crece = new LayoutParams(0, -2, 1);
         LinearLayout medio = ancha ? arriba : abajo;
         arriba.addView(fecha);
         if (!ancha) arriba.addView(hora, crece);
-        medio.addView(menos, sep);
-        medio.addView(pausa, sep);
-        medio.addView(mas, sep);
+        for (Button b : new Button[] {antes, menos, pausa, mas, luego}) {
+            LayoutParams q = new LayoutParams(-2, -2);
+            q.setMargins(app.px(3), 0, app.px(3), 0);
+            medio.addView(b, q);
+        }
         if (ancha) arriba.addView(hora, crece);
+        LinearLayout otro = ancha ? arriba : extra;
+        for (Button b : new Button[] {rapido, guardar}) {
+            LayoutParams q = new LayoutParams(-2, -2);
+            q.setMargins(app.px(3), 0, app.px(3), 0);
+            otro.addView(b, q);
+        }
         arriba.addView(vivo);
         addView(arriba, new LayoutParams(-1, -2));
         LayoutParams l = new LayoutParams(-1, -2);
         l.setMargins(0, app.px(4), 0, app.px(4));
         addView(linea, l);
-        if (!ancha) addView(abajo, new LayoutParams(-1, -2));
+        if (!ancha) {
+            addView(abajo, new LayoutParams(-1, -2));
+            LayoutParams q = new LayoutParams(-1, -2);
+            q.setMargins(0, app.px(6), 0, 0);
+            addView(extra, q);
+        }
         if (foco != null) foco.requestFocus();
         tocado();
     }
 
     // ---------- Abrir y cerrar ----------
-    void abrir(Camara c) {
+    /** Dia y segundo que se esta viendo; null si es en vivo. */
+    long[] punto() { return camara != null && camara.grabando() ? new long[] {camara.grabacion().fecha, camara.posicion()} : null; }
+
+    /** punto: momento que se estaba viendo en otra camara, para seguir en el mismo. */
+    void abrir(Camara c, long[] punto) {
         cancelar();
+        marca = -1;
         camara = c;
         dia = null;
         linea.dia(null, segundo());
@@ -115,7 +145,8 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         ui.removeCallbacks(reloj);
         ui.post(reloj);
         tocado();
-        if (conDesfase) { cargar(hoy(), -1, false); return; }
+        if (punto != null) { cargar(punto[0], (int) punto[1], false); if (conDesfase) return; }
+        else if (conDesfase) { cargar(hoy(), -1, false); return; }
         desfase = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis());
         final int n = ++consulta;
         new Thread() {
@@ -125,7 +156,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
                     @Override public void run() {
                         desfase = d;
                         conDesfase = true;
-                        if (n == consulta && camara != null) cargar(hoy(), -1, false);
+                        if (n == consulta && camara != null && !camara.grabando()) cargar(hoy(), -1, false);
                     }
                 });
             }
@@ -223,6 +254,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     private void enVivo() {
         cancelar();
         if (camara == null) return;
+        marca = -1;
         if (camara.grabando()) camara.enVivo();
         if (!esHoy()) { dia = null; linea.dia(null, segundo()); cargar(hoy(), -1, false); }
         mostrar();
@@ -235,6 +267,89 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         ui.removeCallbacks(saltar);
         ui.postDelayed(saltar, 500); // varios toques seguidos se suman
         mostrar();
+    }
+
+    private void evento(boolean adelante) {
+        if (camara == null) return;
+        if (dia == null) { app.aviso("Un momento, estoy buscando las grabaciones."); return; }
+        int s = dia.salto(pendiente >= 0 ? pendiente : camara.grabando() ? camara.posicion() : segundo(), adelante);
+        if (s < 0) { app.aviso(!dia.conocido ? "El DVR no informó los eventos." : adelante ? "No hay más eventos ese día." : "No hay eventos antes."); return; }
+        pendiente = s;
+        ui.removeCallbacks(saltar);
+        ui.postDelayed(saltar, 400);
+        mostrar();
+    }
+
+    private void acelerar() {
+        if (camara == null || !camara.grabando()) return;
+        if (dvr.sinDescarga && dvr.sinEscala) { noAcelera(); return; }
+        int v = camara.velocidad();
+        camara.velocidad(v >= 8 ? 1 : v * 2);
+        if (camara.pausada()) camara.seguir();
+        mostrar();
+    }
+
+    void noAcelera() { app.aviso("Tu DVR no permite ver las grabaciones más rápido."); mostrar(); }
+
+    /** Primer toque: inicio del fragmento. Segundo: fin, y se guarda. */
+    private void marcar() {
+        if (camara == null || !camara.grabando() || guardando) return;
+        int s = camara.posicion();
+        if (marca < 0) {
+            marca = s;
+            app.aviso("Inicio marcado. Avanza hasta el final y toca «Guardar hasta aquí».");
+            mostrar();
+            return;
+        }
+        final int a = Math.min(marca, s), b = Math.max(marca, s);
+        if (b - a < 2) { marca = -1; app.aviso("Cancelado: el inicio y el final son el mismo momento."); mostrar(); return; }
+        if (b - a > 3600) { app.aviso("El máximo es una hora. Acerca el final al inicio."); return; }
+        final Grabaciones.Dia d = camara.grabacion();
+        camara.pausar();
+        new AlertDialog.Builder(app).setTitle("Guardar video")
+            .setMessage("De " + reloj(a) + " a " + reloj(b) + " (" + ((b - a) / 60 > 0 ? (b - a) / 60 + " min " : "") + (b - a) % 60 + " s).")
+            .setPositiveButton("Guardar", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface x, int i) { marca = -1; exportar(d, a, b); }
+            })
+            .setNeutralButton("Quitar marca", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface x, int i) { marca = -1; mostrar(); }
+            })
+            .setNegativeButton("Seguir eligiendo", null).show();
+        mostrar();
+    }
+
+    private void exportar(final Grabaciones.Dia d, final int a, final int b) {
+        guardando = true;
+        final AlertDialog v = new AlertDialog.Builder(app).setTitle("Guardando video").setMessage("Empezando…")
+            .setNegativeButton("Cancelar", null).setCancelable(false).show();
+        final int giro = app.giro(d.canal);
+        final Handler principal = new Handler(Looper.getMainLooper()); // aunque se cierre el panel, avisa
+        new Thread() {
+            @Override public void run() {
+                Exportador.Resultado u = null;
+                String mal = null;
+                try {
+                    u = Exportador.guardar(app.getApplicationContext(), dvr, d, a, b, giro, new Exportador.Avance() {
+                        @Override public boolean sigue(final int p) {
+                            principal.post(new Runnable() { @Override public void run() { if (v.isShowing()) v.setMessage(p + " %"); } });
+                            return v.isShowing();
+                        }
+                    });
+                } catch (IOException e) { mal = e.getMessage(); }
+                final Exportador.Resultado listo = u;
+                final String m = mal;
+                principal.post(new Runnable() {
+                    @Override public void run() {
+                        guardando = false;
+                        if (app.isDestroyed()) return;
+                        boolean cancelado = !v.isShowing();
+                        v.dismiss();
+                        if (listo != null) app.guardado(listo.video, listo.incompleto);
+                        else if (!cancelado) app.aviso("No se guardó el video. " + (m == null ? "" : m));
+                    }
+                });
+            }
+        }.start();
     }
 
     private void pausar() {
@@ -253,7 +368,9 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     @Override public void moviendo(int s) { ui.removeCallbacks(saltar); pendiente = -1; texto(s); }
     @Override public void elegido(int s) { ir(s, true); }
 
-    private void texto(int s) { hora.setText(String.format(Locale.US, "%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)); }
+    private static String reloj(int s) { return String.format(Locale.US, "%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60); }
+
+    private void texto(int s) { hora.setText(reloj(s)); if (marca >= 0) linea.marcas(marca, s); }
 
     private void mostrar() {
         if (camara == null) return;
@@ -273,6 +390,12 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         if (!p.contentEquals(pausa.getText())) { pausa.setText(p); pausa.setContentDescription(p.equals("▶") ? "Reproducir" : "Pausa"); }
         pausa.setEnabled(g);
         pausa.setAlpha(g ? 1 : 0.4f);
+        String x = camara.velocidad() + "x", q = marca < 0 ? "Guardar video" : "Guardar hasta aquí";
+        if (!x.contentEquals(rapido.getText())) rapido.setText(x);
+        if (!q.contentEquals(guardar.getText())) guardar.setText(q);
+        rapido.setVisibility(g ? VISIBLE : GONE);
+        guardar.setVisibility(g && app.guardaVideos() ? VISIBLE : GONE);
+        if (marca < 0) linea.marcas(-1, -1);
         vivo.setTextColor(g ? 0xFFE8ECEE : 0xFF6FD09A);
         String v = g ? "En vivo" : "● En vivo";
         if (!v.contentEquals(vivo.getText())) vivo.setText(v);
@@ -353,6 +476,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
                     int s = camara.grabando() ? camara.posicion() : segundo();
                     if (cual == hoy() && !camara.grabando()) s = 0;
                     cancelar();
+                    marca = -1;
                     app.aviso("Buscando grabaciones…");
                     cargar(cual, s, true);
                 }

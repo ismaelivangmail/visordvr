@@ -15,7 +15,7 @@ import java.util.List;
 
 /** Recibe un canal y lo dibuja en una superficie con el decodificador del equipo. Reintenta solo. */
 class Reproductor implements Runnable, Rtsp.Salida {
-    static final int CONECTANDO = 0, VIVO = 1, SIN_SENAL = 2, ACCESO = 3, FIN = 4;
+    static final int CONECTANDO = 0, VIVO = 1, SIN_SENAL = 2, ACCESO = 3, FIN = 4, LENTO = 5;
     interface Aviso {
         void estado(Reproductor r, int estado, String detalle);
         void medida(Reproductor r, int ancho, int alto);
@@ -56,11 +56,17 @@ class Reproductor implements Runnable, Rtsp.Salida {
     final Grabaciones.Dia grabacion;
     volatile int posicion;
     private int desdeTramo;
+    private final int velocidad;
+    private volatile Descarga descarga;
+    private boolean atrasado, midiendo;
+    private long inicioMedida;
+    private static class SinVelocidad extends IOException { }
     private int[] tramo;
     private long base; // reloj con que se marca el paso: la grabacion se muestra a velocidad normal
 
-    Reproductor(Dvr d, int canal, boolean hd, Surface s, Reproductor previo, long demora, Aviso a, Grabaciones.Dia g, int desde) {
+    Reproductor(Dvr d, int canal, boolean hd, Surface s, Reproductor previo, long demora, Aviso a, Grabaciones.Dia g, int desde, int velocidad) {
         grabacion = g;
+        this.velocidad = velocidad;
         posicion = desde;
         dvr = d; this.canal = canal; this.hd = hd; superficie = s; aviso = a; this.demora = demora;
         anterior = previo == null ? null : previo.hilo;
@@ -72,7 +78,10 @@ class Reproductor implements Runnable, Rtsp.Salida {
         fin = true;
         hilo.interrupt();
         final Rtsp r = rtsp;
-        if (r != null) new Thread() { @Override public void run() { r.cerrar(); } }.start();
+        final Descarga d = descarga;
+        if (r != null || d != null) new Thread() {
+            @Override public void run() { if (r != null) r.cerrar(); if (d != null) d.cerrar(); }
+        }.start();
     }
 
     private void decir(final int e, final String d) {
@@ -138,7 +147,24 @@ class Reproductor implements Runnable, Rtsp.Salida {
             try {
                 rtsp = new Rtsp(dvr);
                 if (fin) return;
-                rtsp.grabacion(grabacion, desdeTramo, tramo[1], this);
+                if (velocidad > 1 && !dvr.sinDescarga) {
+                    descarga = new Descarga(dvr);
+                    if (fin) return;
+                    try { descarga.bajar(grabacion, desdeTramo, tramo[1], this); }
+                    catch (Dvr.Error e) { // no la ofrece este DVR: se pide por la via normal
+                        if (e instanceof Dvr.ErrorClave || vivo) throw e;
+                        dvr.sinDescarga = true;
+                    } finally { descarga = null; }
+                }
+                if (fin) return;
+                if (velocidad > 1 && dvr.sinEscala) throw new SinVelocidad();
+                midiendo = velocidad > 1;
+                inicioMedida = 0;
+                rtsp.grabacion(grabacion, desdeTramo, tramo[1], velocidad, this);
+            } catch (SinVelocidad e) {
+                dvr.sinEscala = true;
+                decir(LENTO, "");
+                return;
             } catch (Dvr.ErrorClave e) {
                 decir(ACCESO, "El DVR no permite ver grabaciones con este usuario");
                 return;
@@ -161,8 +187,9 @@ class Reproductor implements Runnable, Rtsp.Salida {
 
     /** Espera a que le toque a este cuadro segun su hora. */
     private void turno(long us) {
-        long falta = us * 1000 - (System.nanoTime() - base);
-        if (base == 0 || falta > 2000000000L || falta < -1000000000L) base = System.nanoTime() - us * 1000;
+        long debe = us * 1000 / velocidad, falta = debe - (System.nanoTime() - base);
+        atrasado = velocidad > 1 && base != 0 && falta < -400000000L; // saltar cuadros hasta alcanzar
+        if (base == 0 || falta > 2000000000L || falta < -1500000000L) base = System.nanoTime() - debe;
         else if (falta > 1000000) try { Thread.sleep(falta / 1000000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         posicion = Math.min(tramo[1], desdeTramo + (int) (us / 1000000));
     }
@@ -259,6 +286,18 @@ class Reproductor implements Runnable, Rtsp.Salida {
     @Override public void cuadro(byte[] b, int n, long us, boolean clave) throws IOException {
         llego = true;
         if (grabacion != null && desdeTramo + us / 1000000 > tramo[1] + 2) { posicion = tramo[1]; throw new IOException("Fin del tramo"); }
+        if (midiendo) { // si el DVR ignora la velocidad pedida, los cuadros llegan al paso normal
+            long ya = System.nanoTime();
+            if (inicioMedida == 0) inicioMedida = ya;
+            else if (ya - inicioMedida > 5000000000L) {
+                midiendo = false;
+                if (us * 1000 < (ya - inicioMedida) * 14 / 10) throw new SinVelocidad();
+            }
+        }
+        if (atrasado) {
+            if (!clave) { saltados++; return; }
+            atrasado = false;
+        }
         if (fin) throw new IOException("fin");
         if (salidas > 0) { grupo.clear(); tiempos.clear(); }
         else {
