@@ -576,9 +576,14 @@ public class Principal extends Activity {
 
     boolean guardaVideos() { return Build.VERSION.SDK_INT >= 29 && !tele; }
 
-    void guardado(final Uri u, boolean incompleto) {
-        new AlertDialog.Builder(this).setTitle(incompleto ? "Video guardado incompleto" : "Video guardado")
-            .setMessage((incompleto ? "El DVR cortó antes del final; revisa hasta dónde llegó y repite el resto. " : "") + "Está en tu galería, en la carpeta Visor DVR.")
+    boolean paraCompartir() { return ajustes.p.getBoolean("paraCompartir", true); }
+    void paraCompartir(boolean si) { ajustes.poner("paraCompartir", si); }
+
+    void guardado(Exportador.Resultado r) {
+        final Uri u = r.video;
+        new AlertDialog.Builder(this).setTitle(r.incompleto ? "Video guardado incompleto" : "Video guardado")
+            .setMessage((r.incompleto ? "El DVR cortó antes del final; revisa hasta dónde llegó y repite el resto. " : "")
+                + (r.sinConvertir ? "Este equipo no pudo prepararlo para WhatsApp, así que se guardó el original. " : "") + "Está en tu galería, en la carpeta Visor DVR.")
             .setPositiveButton("Compartir", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int i) {
                     Intent e = new Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, u)

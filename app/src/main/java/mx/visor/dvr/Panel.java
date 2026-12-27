@@ -279,10 +279,21 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         if (b - a > 3600) { app.aviso("El máximo es una hora. Acerca el final al inicio."); return; }
         final Grabaciones.Dia d = camara.grabacion();
         camara.pausar();
-        new AlertDialog.Builder(app).setTitle("Guardar video")
-            .setMessage("De " + reloj(a) + " a " + reloj(b) + " (" + ((b - a) / 60 > 0 ? (b - a) / 60 + " min " : "") + (b - a) % 60 + " s).")
-            .setPositiveButton("Guardar", new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface x, int i) { marca = -1; exportar(d, a, b); }
+        String cuanto = ((b - a) / 60 > 0 ? (b - a) / 60 + " min " : "") + (b - a) % 60 + " s";
+        AlertDialog.Builder p = new AlertDialog.Builder(app).setTitle("Guardar de " + reloj(a) + " a " + reloj(b) + " (" + cuanto + ")");
+        // Solo hay que elegir si la camara esta girada o con otro formato: WhatsApp ignora esas anotaciones
+        final boolean ajustada = app.giro(d.canal) != 0 || app.proporcion(d.canal) > 0;
+        final int[] modo = {app.paraCompartir() ? 0 : 1};
+        if (ajustada) p.setSingleChoiceItems(new String[] {"Para WhatsApp: se ve bien en todos lados, tarda más",
+            "Original: calidad completa, más rápido"}, modo[0], new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface x, int i) { modo[0] = i; }
+            });
+        p.setPositiveButton("Guardar", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface x, int i) {
+                    marca = -1;
+                    if (ajustada) app.paraCompartir(modo[0] == 0);
+                    exportar(d, a, b, ajustada && modo[0] == 0);
+                }
             })
             .setNeutralButton("Quitar marca", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface x, int i) { marca = -1; mostrar(); }
@@ -291,7 +302,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         mostrar();
     }
 
-    private void exportar(final Grabaciones.Dia d, final int a, final int b) {
+    private void exportar(final Grabaciones.Dia d, final int a, final int b, final boolean compatible) {
         guardando = true;
         final AlertDialog v = new AlertDialog.Builder(app).setTitle("Guardando video").setMessage("Empezando…")
             .setNegativeButton("Cancelar", null).setCancelable(false).show();
@@ -303,7 +314,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
                 Exportador.Resultado u = null;
                 String mal = null;
                 try {
-                    u = Exportador.guardar(app.getApplicationContext(), dvr, d, a, b, giro, proporcion, new Exportador.Avance() {
+                    u = Exportador.guardar(app.getApplicationContext(), dvr, d, a, b, giro, proporcion, compatible, new Exportador.Avance() {
                         @Override public boolean sigue(final int p) {
                             principal.post(new Runnable() { @Override public void run() { if (v.isShowing()) v.setMessage(p + " %"); } });
                             return v.isShowing();
@@ -318,7 +329,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
                         if (app.isDestroyed()) return;
                         boolean cancelado = !v.isShowing();
                         v.dismiss();
-                        if (listo != null) app.guardado(listo.video, listo.incompleto);
+                        if (listo != null) app.guardado(listo);
                         else if (!cancelado) app.aviso("No se guardó el video. " + (m == null ? "" : m));
                     }
                 });

@@ -16,7 +16,7 @@ import java.nio.ByteBuffer;
 /** Guarda un fragmento de grabacion como MP4 en la galeria, sin volver a comprimirlo. */
 class Exportador implements Rtsp.Salida {
     interface Avance { boolean sigue(int porcentaje); }
-    static class Resultado { Uri video; boolean incompleto; }
+    static class Resultado { Uri video; boolean incompleto, sinConvertir; }
     private static class Listo extends IOException { }
 
     private final Dvr dvr;
@@ -25,7 +25,8 @@ class Exportador implements Rtsp.Salida {
     private final float proporcion;
     private int ancho, alto;
     private final long duracion;
-    private final File archivo;
+    private final File archivo, convertido;
+    private boolean dosPasos;
     private MediaMuxer mp4;
     private int pista = -1, cuadros;
     private long primero = -1, ultimo = -1, llego = -1;
@@ -34,11 +35,13 @@ class Exportador implements Rtsp.Salida {
     private Exportador(Context c, Dvr d, int giro, float proporcion, int segundos, Avance a) {
         dvr = d; this.giro = giro; this.proporcion = proporcion; duracion = segundos * 1000000L; avance = a;
         archivo = new File(c.getCacheDir(), "fragmento.mp4");
+        convertido = new File(c.getCacheDir(), "convertido.mp4");
     }
 
     /** Devuelve el video guardado; null si se cancelo. Usarlo fuera del hilo de la interfaz. */
-    static Resultado guardar(Context c, Dvr d, Grabaciones.Dia dia, int desde, int hasta, int giro, float proporcion, Avance a) throws IOException {
+    static Resultado guardar(Context c, Dvr d, Grabaciones.Dia dia, int desde, int hasta, int giro, float proporcion, boolean compatible, final Avance a) throws IOException {
         Exportador e = new Exportador(c, d, giro, proporcion, hasta - desde, a);
+        e.dosPasos = compatible;
         try {
             if (!d.sinDescarga) {
                 try { new Descarga(d).bajar(dia, desde, hasta, e); }
@@ -58,11 +61,20 @@ class Exportador implements Rtsp.Salida {
             int debia = desde; // ultimo segundo grabado dentro de lo elegido
             for (Grabaciones.Clip q : dia.clips) if (q.ini < hasta && q.fin > debia) debia = Math.min(hasta, q.fin);
             r.incompleto = dia.conocido && desde + e.llego / 1000000 < debia - 10;
-            r.video = e.publicar(c, dia.canal, dia.hora(desde));
+            boolean hecho = false;
+            if (compatible) try {
+                int fps = Math.max(5, Math.min(30, Math.round(e.cuadros * 1000000f / Math.max(1, e.ultimo))));
+                Conversor.convertir(e.archivo, e.convertido, giro, proporcion, fps, new Conversor.Avance() {
+                    @Override public boolean sigue(int p) { return a.sigue(50 + p / 2); }
+                });
+                hecho = true;
+            } catch (Conversor.Cancelado x) { return null;
+            } catch (IOException x) { r.sinConvertir = true; } // se guarda el original
+            r.video = e.publicar(c, dia.canal, dia.hora(desde), hecho);
             return r;
         } catch (RuntimeException x) {
             throw new IOException("Este equipo no pudo crear el video.");
-        } finally { e.cerrar(); e.archivo.delete(); }
+        } finally { e.cerrar(); e.archivo.delete(); e.convertido.delete(); }
     }
 
     @Override public void formato(boolean h265, byte[] a, byte[] b, int w, int h) throws IOException {
@@ -89,7 +101,7 @@ class Exportador implements Rtsp.Salida {
         mp4.writeSampleData(pista, ByteBuffer.wrap(d, 0, n), i);
         ultimo = t;
         cuadros++;
-        if (cuadros % 10 == 0 && !avance.sigue((int) Math.min(99, us * 100 / duracion))) { cancelado = true; throw new Listo(); }
+        if (cuadros % 10 == 0 && !avance.sigue((int) Math.min(99, us * 100 / duracion) / (dosPasos ? 2 : 1))) { cancelado = true; throw new Listo(); }
     }
 
     private boolean cerrar() {
@@ -102,7 +114,7 @@ class Exportador implements Rtsp.Salida {
         return bien;
     }
 
-    private Uri publicar(Context c, int canal, String hora) throws IOException {
+    private Uri publicar(Context c, int canal, String hora, boolean hecho) throws IOException {
         ContentValues v = new ContentValues();
         v.put(MediaStore.Video.Media.DISPLAY_NAME, "camara-" + canal + "_" + hora + ".mp4");
         v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
@@ -113,7 +125,7 @@ class Exportador implements Rtsp.Salida {
         if (u == null) throw new IOException("No se pudo guardar en la galería.");
         try {
             OutputStream o = r.openOutputStream(u);
-            try { Mp4.copiar(archivo, o, ancho, alto, proporcion); } finally { o.close(); }
+            try { Mp4.copiar(hecho ? convertido : archivo, o, ancho, alto, hecho ? 0 : proporcion); } finally { o.close(); }
             v.clear();
             v.put("is_pending", 0);
             r.update(u, v, null, null);
