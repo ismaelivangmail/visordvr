@@ -577,6 +577,8 @@ public class Principal extends Activity {
 
     float proporcion(int canal) { return ajustes.proporcion(canal); }
 
+    boolean esTele() { return tele; }
+
     int giro(int canal) { return ajustes.giro(canal); }
 
     boolean guardaVideos() { return Build.VERSION.SDK_INT >= 29 && !tele; }

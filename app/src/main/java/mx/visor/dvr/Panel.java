@@ -2,6 +2,7 @@ package mx.visor.dvr;
 
 import android.app.AlertDialog;
 import android.content.DialogInterface;
+import android.graphics.Bitmap;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -9,7 +10,9 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -24,9 +27,12 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     private final Principal app;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Grabaciones grabaciones;
-    private final LinearLayout arriba, abajo;
+    private final LinearLayout arriba, abajo, busqueda;
+    private final TextView estado;
+    private Busqueda busca;
+    private boolean dibujando;
     private final TextView hora;
-    private final Button fecha, menos, pausa, mas, vivo, rapido, guardar;
+    private final Button fecha, buscar, verTodos, quitar, menos, pausa, mas, vivo, rapido, guardar;
     private final Dvr dvr;
     private int marca = -1; // donde empezo a grabar
     private Exportador directo; // grabando en vivo
@@ -44,7 +50,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     };
     private final Runnable esconder = new Runnable() {
         @Override public void run() {
-            if (linea.ocupada()) { tocado(); return; }
+            if (linea.ocupada() || dibujando) { tocado(); return; }
             ocultar();
         }
     };
@@ -76,6 +82,18 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         pausa = boton("❚❚", "Pausa", new Runnable() { @Override public void run() { pausar(); } });
         mas = boton("+30", "Adelantar treinta segundos", new Runnable() { @Override public void run() { brincar(30); } });
         linea = new LineaTiempo(a, this);
+        buscar = boton("Buscar", "Buscar movimiento en una zona", new Runnable() { @Override public void run() { dibujar(); } });
+        busqueda = new LinearLayout(a);
+        busqueda.setGravity(Gravity.CENTER_VERTICAL);
+        busqueda.setVisibility(GONE);
+        estado = a.texto("", 14, 0xFFE8ECEE);
+        verTodos = boton("Ver", "Ver los movimientos encontrados", new Runnable() { @Override public void run() { resultados(); } });
+        quitar = boton("✕", "Cerrar la búsqueda", new Runnable() { @Override public void run() { quitarBusqueda(); } });
+        busqueda.addView(estado, new LayoutParams(0, -2, 1));
+        busqueda.addView(verTodos);
+        LayoutParams aparte = new LayoutParams(-2, -2);
+        aparte.setMargins(a.px(6), 0, 0, 0);
+        busqueda.addView(quitar, aparte);
         setVisibility(GONE);
         acomodar(false);
     }
@@ -106,7 +124,14 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
             medio.addView(b, q);
         }
         if (ancha) arriba.addView(hora, crece);
+        LayoutParams z = new LayoutParams(-2, -2);
+        z.setMargins(0, 0, app.px(6), 0);
+        arriba.addView(buscar, z);
         arriba.addView(vivo);
+        buscar.setVisibility(app.esTele() ? GONE : VISIBLE); // el recuadro se dibuja con el dedo
+        LayoutParams y = new LayoutParams(-1, -2);
+        y.setMargins(0, 0, 0, app.px(6));
+        addView(busqueda, y);
         addView(arriba, new LayoutParams(-1, -2));
         LayoutParams l = new LayoutParams(-1, -2);
         l.setMargins(0, app.px(4), 0, app.px(4));
@@ -123,6 +148,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     /** punto: momento que se estaba viendo en otra camara, para seguir en el mismo. */
     void abrir(Camara c, long[] punto) {
         detener();
+        quitarBusqueda();
         cancelar();
         camara = c;
         dia = null;
@@ -151,6 +177,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
 
     void cerrar() {
         detener();
+        quitarBusqueda();
         cancelar();
         camara = null;
         consulta++;
@@ -166,7 +193,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
 
     boolean abierto() { return camara != null && getVisibility() == VISIBLE; }
 
-    void alternar() { if (abierto()) ocultar(); else aparecer(); }
+    void alternar() { if (dibujando) return; if (abierto()) ocultar(); else aparecer(); }
 
     void aparecer() {
         if (camara == null) return;
@@ -207,6 +234,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
                 ui.post(new Runnable() {
                     @Override public void run() {
                         if (n != consulta || camara == null) return;
+                        if (busca != null && busca.dia.fecha != d.fecha) quitarBusqueda();
                         dia = d;
                         cargado = System.currentTimeMillis();
                         linea.dia(d, esHoy() ? segundo() : Grabaciones.DIA);
@@ -309,6 +337,105 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
             });
         }
         mostrar();
+    }
+
+    // ---------- Busqueda de movimiento ----------
+    private void dibujar() {
+        if (camara == null) return;
+        if (dia == null) { app.aviso("Un momento, estoy buscando las grabaciones."); return; }
+        if (dia.tramos.isEmpty()) { app.aviso("No hay grabaciones de ese día."); return; }
+        quitarBusqueda();
+        dibujando = true;
+        verTodos.setVisibility(GONE);
+        busqueda.setVisibility(VISIBLE);
+        estado.setText("Dibuja con el dedo un recuadro sobre la zona que quieres revisar.");
+        camara.elegirZona(new Camara.Zona() { @Override public void elegida(float[] z) { rango(z); } });
+    }
+
+    private void rango(final float[] z) {
+        final boolean g = camara.grabando();
+        final int s = g ? camara.posicion() : segundo(), tope = esHoy() ? segundo() : Grabaciones.DIA;
+        String[] t = g ? new String[] {"1 hora, desde las " + reloj(s).substring(0, 5), "3 horas, desde las " + reloj(s).substring(0, 5), "Todo el día"}
+            : new String[] {"La última hora", "Las últimas 3 horas", "Todo hoy"};
+        new AlertDialog.Builder(app).setTitle("¿Qué rato reviso?").setItems(t, new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int i) {
+                if (camara == null || dia == null) return;
+                int a = i == 2 ? 0 : g ? s : Math.max(0, s - (i == 0 ? 3600 : 10800));
+                int b = i == 2 || !g ? tope : Math.min(tope, s + (i == 0 ? 3600 : 10800));
+                empezar(z, a, b);
+            }
+        }).setNegativeButton("Dibujar otra vez", null).show();
+    }
+
+    private void empezar(float[] z, int a, int b) {
+        dibujando = false;
+        camara.elegirZona(null);
+        camara.marcarZona(z);
+        final int canal = camara.canal;
+        busca = new Busqueda(dvr, dia, z, a, b, app.giro(canal), app.proporcion(canal), new Busqueda.Aviso() {
+            @Override public void avance(Busqueda q) { if (q == busca) mostrarBusqueda(); }
+        });
+        linea.sucesos(busca.movimiento.sucesos);
+        mostrarBusqueda();
+        tocado();
+    }
+
+    private void mostrarBusqueda() {
+        int n = busca.movimiento.sucesos.size();
+        String que = n == 0 ? "sin movimiento" : n + (n == 1 ? " movimiento" : " movimientos");
+        estado.setText(busca.error != null ? busca.error + (n > 0 ? " Encontré " + que + "." : "")
+            : busca.acabo ? "Listo: " + que : "Revisando " + busca.porcentaje() + " % · " + que);
+        verTodos.setVisibility(n > 0 ? VISIBLE : GONE);
+        linea.invalidate();
+        if (lista != null) lista.notifyDataSetChanged();
+        if (busca.acabo && getVisibility() != VISIBLE) app.aviso("Terminé de revisar: " + que + ".");
+    }
+
+    private void quitarBusqueda() {
+        dibujando = false;
+        if (busca != null) busca.parar();
+        busca = null;
+        linea.sucesos(null);
+        busqueda.setVisibility(GONE);
+        if (camara != null) { camara.elegirZona(null); camara.marcarZona(null); }
+    }
+
+    private BaseAdapter lista;
+
+    private void resultados() {
+        if (busca == null) return;
+        final java.util.List<Movimiento.Suceso> l = busca.movimiento.sucesos;
+        lista = new BaseAdapter() {
+            private int n = l.size(); // la busqueda agrega desde otro hilo: solo cambia al avisar
+            @Override public void notifyDataSetChanged() { n = l.size(); super.notifyDataSetChanged(); }
+            @Override public int getCount() { return n; }
+            @Override public Object getItem(int i) { return l.get(i); }
+            @Override public long getItemId(int i) { return i; }
+            @Override public View getView(int i, View v, ViewGroup g) {
+                LinearLayout f = (LinearLayout) v;
+                if (f == null) {
+                    f = new LinearLayout(app);
+                    f.setGravity(Gravity.CENTER_VERTICAL);
+                    f.setPadding(app.px(16), app.px(5), app.px(16), app.px(5));
+                    ImageView m = new ImageView(app);
+                    m.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    f.addView(m, new LayoutParams(app.px(120), app.px(90)));
+                    TextView t = app.texto("", 16, 0xFFE8ECEE);
+                    t.setPadding(app.px(14), 0, 0, 0);
+                    f.addView(t);
+                }
+                Movimiento.Suceso s = l.get(i);
+                ((ImageView) f.getChildAt(0)).setImageBitmap((Bitmap) s.miniatura);
+                int d = s.fin - s.ini;
+                ((TextView) f.getChildAt(1)).setText(reloj(s.ini) + "\n" + (d >= 60 ? d / 60 + " min " + d % 60 + " s" : d + " s"));
+                return f;
+            }
+        };
+        AlertDialog d = new AlertDialog.Builder(app).setTitle("Movimientos").setAdapter(lista, new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface x, int i) { if (camara != null) ir(Math.max(0, l.get(i).ini - 2), false); }
+        }).setNegativeButton("Cerrar", null).create();
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() { @Override public void onDismiss(DialogInterface x) { lista = null; } });
+        d.show();
     }
 
     private interface Tarea { Exportador.Resultado hacer(Exportador.Avance a) throws IOException; }

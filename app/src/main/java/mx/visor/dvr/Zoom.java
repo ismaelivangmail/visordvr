@@ -31,6 +31,18 @@ class Zoom {
 
     void mover(float dx, float dy) { x += dx; y += dy; acotar(); }
 
+    /** Punto de la vista a punto de la imagen sin girar (0 a 1). w y h: tamano de la imagen sin girar ni acercar. */
+    float[] aImagen(float px, float py, float w, float h, int giro) {
+        double g = Math.toRadians(-giro), a = (px - vistaAncho / 2 - x) / escala, b = (py - vistaAlto / 2 - y) / escala;
+        return new float[] {(float) (a * Math.cos(g) - b * Math.sin(g)) / w + 0.5f, (float) (a * Math.sin(g) + b * Math.cos(g)) / h + 0.5f};
+    }
+
+    float[] aVista(float u, float v, float w, float h, int giro) {
+        double g = Math.toRadians(giro), a = (u - 0.5f) * w, b = (v - 0.5f) * h;
+        return new float[] {(float) (a * Math.cos(g) - b * Math.sin(g)) * escala + x + vistaAncho / 2,
+            (float) (a * Math.sin(g) + b * Math.cos(g)) * escala + y + vistaAlto / 2};
+    }
+
     /** La imagen no se separa de los bordes; si es mas chica que la vista, queda centrada. */
     private void acotar() {
         float mx = Math.max(0, (ancho * escala - vistaAncho) / 2), my = Math.max(0, (alto * escala - vistaAlto) / 2);

@@ -24,6 +24,10 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
     Runnable alMedir, alTocar, alTerminar, alNoAcelerar;
     interface Deslizar { void hacia(int lado); }
     Deslizar alDeslizar;
+    interface Zona { void elegida(float[] z); }
+    private Zona alElegir; // se esta dibujando un recuadro
+    private float[] zona; // izquierda, arriba, derecha, abajo; de 0 a 1 sobre la imagen sin girar
+    private float zx, zy;
     private int velocidad = 1;
     private Grabaciones.Dia grabacion;
     private int desde;
@@ -136,6 +140,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (!ampliada) return super.onTouchEvent(e);
         getParent().requestDisallowInterceptTouchEvent(true);
+        if (alElegir != null) { trazar(e); return true; }
         pellizco.onTouchEvent(e);
         if (pellizco.isInProgress()) { // el pellizco ya mueve la imagen: que no la muevan dos a la vez
             MotionEvent c = MotionEvent.obtain(e);
@@ -144,6 +149,25 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
             c.recycle();
         } else gestos.onTouchEvent(e);
         return true;
+    }
+
+    /** Deja dibujar un recuadro sobre la imagen; null termina. */
+    void elegirZona(Zona z) { alElegir = z; }
+
+    void marcarZona(float[] z) { zona = z; invalidate(); }
+
+    private void trazar(MotionEvent e) {
+        int g = ajustes.giro(canal), a = e.getActionMasked();
+        if (a == MotionEvent.ACTION_DOWN) { zx = e.getX(); zy = e.getY(); }
+        float[] p = zoom.aImagen(zx, zy, video.getWidth(), video.getHeight(), g);
+        float[] q = zoom.aImagen(e.getX(), e.getY(), video.getWidth(), video.getHeight(), g);
+        float[] z = {Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])};
+        for (int i = 0; i < 4; i++) z[i] = Math.max(0, Math.min(1, z[i]));
+        zona = z;
+        invalidate();
+        if (a != MotionEvent.ACTION_UP) return;
+        if (z[2] - z[0] < 0.03f || z[3] - z[1] < 0.03f) { zona = null; return; } // fue un toque, no un recuadro
+        alElegir.elegida(z);
     }
 
     boolean cerca() { return ampliada && zoom.cerca(); }
@@ -166,6 +190,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
         video.setTranslationY(zoom.y);
         String t = zoom.cerca() ? titulo + "  " + String.format(java.util.Locale.US, "%.1fx", zoom.escala) : titulo;
         if (!t.contentEquals(nombre.getText())) nombre.setText(t);
+        invalidate(); // el recuadro sigue a la imagen
     }
 
     /** Ancho entre alto con que se ve, ya girada. */
@@ -182,7 +207,7 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
     /** activa: debe reproducir. ampliada: ocupa toda la pantalla, siempre en HD. */
     void poner(boolean activa, boolean ampliada) {
         this.activa = activa;
-        if (this.ampliada != ampliada) quitarZoom();
+        if (this.ampliada != ampliada) { quitarZoom(); alElegir = null; zona = null; }
         if (!ampliada && grabacion != null) { detener(); grabacion = null; pausada = false; velocidad = 1; cambiando = true; }
         this.ampliada = ampliada;
         revisar(false);
@@ -329,6 +354,17 @@ class Camara extends ViewGroup implements TextureView.SurfaceTextureListener, Re
         pincel.setStyle(Paint.Style.FILL);
         pincel.setColor(estado == Reproductor.VIVO ? 0xFF6FD09A : estado == Reproductor.CONECTANDO ? 0xFFF0B64A : 0xFFFF9384);
         c.drawCircle(nombre.getLeft() + 11 * dp, (nombre.getTop() + nombre.getBottom()) / 2f, 4 * dp, pincel);
+        if (zona != null) {
+            int g = ajustes.giro(canal);
+            float[] a = zoom.aVista(zona[0], zona[1], video.getWidth(), video.getHeight(), g);
+            float[] b = zoom.aVista(zona[2], zona[3], video.getWidth(), video.getHeight(), g);
+            float x0 = Math.min(a[0], b[0]), y0 = Math.min(a[1], b[1]), x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]);
+            if (alElegir != null) { pincel.setColor(0x33F0B64A); c.drawRect(x0, y0, x1, y1, pincel); }
+            pincel.setStyle(Paint.Style.STROKE);
+            pincel.setColor(0xFFF0B64A);
+            pincel.setStrokeWidth(2 * dp);
+            c.drawRect(x0, y0, x1, y1, pincel);
+        }
         if (isFocused() && !ampliada) { // marco para el control remoto
             pincel.setStyle(Paint.Style.STROKE);
             pincel.setColor(0xFFF0B64A);

@@ -25,6 +25,11 @@ class LineaTiempo extends View {
     private boolean teclas;
     private int marcaA = -1, marcaB = -1;
 
+    private java.util.List<Movimiento.Suceso> sucesos;
+
+    /** Momentos con movimiento encontrados; null los quita. */
+    void sucesos(java.util.List<Movimiento.Suceso> l) { sucesos = l; invalidate(); }
+
     /** Fragmento elegido para guardar; -1 quita la marca. */
     void marcas(int a, int b) {
         if (a == marcaA && b == marcaB) return;
@@ -90,6 +95,13 @@ class LineaTiempo extends View {
                     p.setColor(q.evento ? 0xFFF0B64A : 0xFF3F8F96);
                     c.drawRect(Math.max(0, i), arriba, Math.min(w, f), abajo, p);
                 }
+        if (sucesos != null) synchronized (sucesos) {
+            p.setColor(0xFFFF6B5E);
+            for (Movimiento.Suceso q : sucesos) {
+                float i = x0 + (q.ini - centro) * k, f = Math.max(i + 3 * dp, x0 + (q.fin - centro) * k);
+                if (f >= 0 && i <= w) c.drawRect(i, (arriba + abajo) / 2, f, abajo, p);
+            }
+        }
         if (marcaA >= 0) {
             float i = x0 + (Math.min(marcaA, marcaB) - centro) * k, f = x0 + (Math.max(marcaA, marcaB) - centro) * k;
             p.setColor(0x66FFFFFF);
