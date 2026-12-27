@@ -24,9 +24,9 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
     private final Principal app;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Grabaciones grabaciones;
-    private final LinearLayout arriba, abajo, extra;
+    private final LinearLayout arriba, abajo;
     private final TextView hora;
-    private final Button fecha, menos, pausa, mas, vivo, antes, luego, rapido, guardar;
+    private final Button fecha, menos, pausa, mas, vivo, rapido, guardar;
     private final Dvr dvr;
     private int marca = -1; // inicio del fragmento a guardar
     private boolean guardando;
@@ -63,18 +63,14 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         arriba.setGravity(Gravity.CENTER_VERTICAL);
         abajo = new LinearLayout(a);
         abajo.setGravity(Gravity.CENTER);
-        extra = new LinearLayout(a);
-        extra.setGravity(Gravity.CENTER);
         fecha = boton("Hoy ▾", "Elegir fecha", new Runnable() { @Override public void run() { calendario(); } });
         hora = a.texto("", 17, 0xFFE8ECEE);
         hora.setGravity(Gravity.CENTER);
         hora.setSingleLine();
         vivo = boton("En vivo", "Ver en vivo", new Runnable() { @Override public void run() { enVivo(); } });
         menos = boton("−30", "Retroceder treinta segundos", new Runnable() { @Override public void run() { brincar(-30); } });
-        antes = boton("|◀", "Evento anterior", new Runnable() { @Override public void run() { evento(false); } });
-        luego = boton("▶|", "Evento siguiente", new Runnable() { @Override public void run() { evento(true); } });
         rapido = boton("1x", "Velocidad", new Runnable() { @Override public void run() { acelerar(); } });
-        guardar = boton("Guardar video", "Guardar un fragmento", new Runnable() { @Override public void run() { marcar(); } });
+        guardar = boton("Guardar", "Guardar un fragmento de video", new Runnable() { @Override public void run() { marcar(); } });
         pausa = boton("❚❚", "Pausa", new Runnable() { @Override public void run() { pausar(); } });
         mas = boton("+30", "Adelantar treinta segundos", new Runnable() { @Override public void run() { brincar(30); } });
         linea = new LineaTiempo(a, this);
@@ -97,35 +93,23 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         removeAllViews();
         arriba.removeAllViews();
         abajo.removeAllViews();
-        extra.removeAllViews();
         setBackgroundColor(ancha ? 0xD912161A : 0xFF12161A);
         LayoutParams crece = new LayoutParams(0, -2, 1);
         LinearLayout medio = ancha ? arriba : abajo;
         arriba.addView(fecha);
         if (!ancha) arriba.addView(hora, crece);
-        for (Button b : new Button[] {antes, menos, pausa, mas, luego}) {
+        for (Button b : new Button[] {rapido, menos, pausa, mas, guardar}) {
             LayoutParams q = new LayoutParams(-2, -2);
             q.setMargins(app.px(3), 0, app.px(3), 0);
             medio.addView(b, q);
         }
         if (ancha) arriba.addView(hora, crece);
-        LinearLayout otro = ancha ? arriba : extra;
-        for (Button b : new Button[] {rapido, guardar}) {
-            LayoutParams q = new LayoutParams(-2, -2);
-            q.setMargins(app.px(3), 0, app.px(3), 0);
-            otro.addView(b, q);
-        }
         arriba.addView(vivo);
         addView(arriba, new LayoutParams(-1, -2));
         LayoutParams l = new LayoutParams(-1, -2);
         l.setMargins(0, app.px(4), 0, app.px(4));
         addView(linea, l);
-        if (!ancha) {
-            addView(abajo, new LayoutParams(-1, -2));
-            LayoutParams q = new LayoutParams(-1, -2);
-            q.setMargins(0, app.px(6), 0, 0);
-            addView(extra, q);
-        }
+        if (!ancha) addView(abajo, new LayoutParams(-1, -2));
         if (foco != null) foco.requestFocus();
         tocado();
     }
@@ -269,17 +253,6 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         mostrar();
     }
 
-    private void evento(boolean adelante) {
-        if (camara == null) return;
-        if (dia == null) { app.aviso("Un momento, estoy buscando las grabaciones."); return; }
-        int s = dia.salto(pendiente >= 0 ? pendiente : camara.grabando() ? camara.posicion() : segundo(), adelante);
-        if (s < 0) { app.aviso(!dia.conocido ? "El DVR no informó los eventos." : adelante ? "No hay más eventos ese día." : "No hay eventos antes."); return; }
-        pendiente = s;
-        ui.removeCallbacks(saltar);
-        ui.postDelayed(saltar, 400);
-        mostrar();
-    }
-
     private void acelerar() {
         if (camara == null || !camara.grabando()) return;
         if (dvr.sinDescarga && dvr.sinEscala) { noAcelera(); return; }
@@ -297,7 +270,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         int s = camara.posicion();
         if (marca < 0) {
             marca = s;
-            app.aviso("Inicio marcado. Avanza hasta el final y toca «Guardar hasta aquí».");
+            app.aviso("Inicio marcado. Avanza hasta el final y toca «Hasta aquí».");
             mostrar();
             return;
         }
@@ -391,7 +364,7 @@ class Panel extends LinearLayout implements LineaTiempo.Aviso {
         if (!p.contentEquals(pausa.getText())) { pausa.setText(p); pausa.setContentDescription(p.equals("▶") ? "Reproducir" : "Pausa"); }
         pausa.setEnabled(g);
         pausa.setAlpha(g ? 1 : 0.4f);
-        String x = camara.velocidad() + "x", q = marca < 0 ? "Guardar video" : "Guardar hasta aquí";
+        String x = camara.velocidad() + "x", q = marca < 0 ? "Guardar" : "Hasta aquí";
         if (!x.contentEquals(rapido.getText())) rapido.setText(x);
         if (!q.contentEquals(guardar.getText())) guardar.setText(q);
         rapido.setVisibility(g ? VISIBLE : GONE);
