@@ -7,7 +7,9 @@ import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import java.security.KeyStore;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -17,9 +19,73 @@ import javax.crypto.spec.GCMParameterSpec;
 class Ajustes {
     static final String[] FORMATOS = {"Original", "16:9", "4:3", "1:1"};
     private static final float[] PROPORCIONES = {0, 16f / 9, 4f / 3, 1};
-    final SharedPreferences p;
+    // Los DVR de las dos casas: el que falte se agrega solo, con la misma cuenta
+    private static final String[] CONOCIDOS = {"192.168.1.101", "192.168.100.21"};
+    private static final List<String> GENERALES = Arrays.asList("auto", "recordar", "omitida", "ayuda", "ayudaZoom", "ayudaGrabacion", "paraCompartir");
+    private final Context contexto;
+    final SharedPreferences g; // generales, iguales para todos los DVR
+    SharedPreferences p; // del DVR en uso: cuenta, camaras visibles, giros, formatos...
 
-    Ajustes(Context c) { p = c.getSharedPreferences("visor", Context.MODE_PRIVATE); }
+    Ajustes(Context c) {
+        contexto = c.getApplicationContext();
+        g = contexto.getSharedPreferences("visor", Context.MODE_PRIVATE);
+        if (!g.contains("hosts") && g.contains("host")) separar();
+        p = de(g.getString("ultimo", CONOCIDOS[0]));
+    }
+
+    /** Preferencias propias de cada DVR. */
+    SharedPreferences de(String host) { return contexto.getSharedPreferences("dvr_" + host, Context.MODE_PRIVATE); }
+
+    /** Hasta la version 1.16 habia un solo DVR y todo estaba junto. */
+    private void separar() {
+        String host = g.getString("host", "");
+        SharedPreferences.Editor n = de(host).edit(), v = g.edit();
+        for (Map.Entry<String, ?> e : g.getAll().entrySet()) {
+            String k = e.getKey();
+            Object o = e.getValue();
+            if (GENERALES.contains(k) || k.startsWith("hw")) continue;
+            if (o instanceof String) n.putString(k, (String) o);
+            else if (o instanceof Integer) n.putInt(k, (Integer) o);
+            else if (o instanceof Boolean) n.putBoolean(k, (Boolean) o);
+            v.remove(k);
+        }
+        if (!n.commit()) return; // sin copia no se borra nada
+        v.putString("hosts", host).putString("ultimo", host).commit();
+        completar(host);
+    }
+
+    private void completar(String host) {
+        if (!Arrays.asList(CONOCIDOS).contains(host)) return;
+        SharedPreferences o = de(host);
+        for (String c : CONOCIDOS) {
+            if (hosts().contains(c)) continue;
+            de(c).edit().putString("host", c).putString("usuario", o.getString("usuario", "admin")).putString("clave", o.getString("clave", "")).apply();
+            g.edit().putString("hosts", g.getString("hosts", "") + "," + c).apply();
+        }
+    }
+
+    static List<String> conocidos() { return Arrays.asList(CONOCIDOS); }
+
+    List<String> hosts() {
+        List<String> l = new ArrayList<String>();
+        for (String s : g.getString("hosts", "").split(",")) if (!s.isEmpty()) l.add(s);
+        return l;
+    }
+
+    /** Los DVR guardados, primero el ultimo que se uso. */
+    List<Dvr> todos() {
+        List<Dvr> l = new ArrayList<Dvr>();
+        String u = g.getString("ultimo", "");
+        for (String h : hosts()) { Dvr d = leerDvr(h); if (h.equals(u)) l.add(0, d); else l.add(d); }
+        return l;
+    }
+
+    void quitar(String host) {
+        StringBuilder s = new StringBuilder();
+        for (String h : hosts()) if (!h.equals(host)) s.append(s.length() > 0 ? "," : "").append(h);
+        g.edit().putString("hosts", s.toString()).apply();
+        de(host).edit().clear().apply();
+    }
 
     private SecretKey llave() throws Exception {
         KeyStore k = KeyStore.getInstance("AndroidKeyStore");
@@ -31,9 +97,14 @@ class Ajustes {
         return g.generateKey();
     }
 
-    Dvr leerDvr() {
+    Dvr leerDvr() { return leerDvr(g.getString("ultimo", CONOCIDOS[0])); }
+
+    Dvr leerDvr(String host) {
+        SharedPreferences p = de(host);
         Dvr d = new Dvr();
-        d.host = p.getString("host", "192.168.1.101");
+        d.host = host;
+        d.nombre = p.getString("alias", "");
+        d.canales = p.getInt("canales", 0);
         d.usuario = p.getString("usuario", "admin");
         d.rtsp = p.getInt("rtsp", 554);
         d.http = p.getInt("http", 80);
@@ -48,11 +119,13 @@ class Ajustes {
         return d;
     }
 
-    void guardarDvr(Dvr d, int canales, boolean recordar, boolean auto) {
+    /** Guarda la cuenta de ese DVR y lo deja como el que esta en uso. */
+    void guardarDvr(Dvr d, boolean recordar, boolean auto) {
+        boolean primero = hosts().isEmpty();
+        p = de(d.host);
         SharedPreferences.Editor e = p.edit();
-        if (!d.host.equals(p.getString("host", d.host))) e.clear(); // otro DVR: sus camaras son distintas
-        e.putString("host", d.host).putString("usuario", d.usuario).putInt("rtsp", d.rtsp).putInt("http", d.http)
-         .putInt("canales", canales).putBoolean("recordar", recordar).putBoolean("auto", auto).remove("clave");
+        e.putString("host", d.host).putString("alias", d.nombre).putString("usuario", d.usuario).putInt("rtsp", d.rtsp).putInt("http", d.http)
+         .putInt("canales", d.canales).remove("clave");
         if (recordar) try {
             Cipher x = Cipher.getInstance("AES/GCM/NoPadding");
             x.init(Cipher.ENCRYPT_MODE, llave());
@@ -60,6 +133,10 @@ class Ajustes {
                 + Base64.encodeToString(x.doFinal(d.clave.getBytes("UTF-8")), Base64.NO_WRAP));
         } catch (Exception ex) { /* se pedira de nuevo */ }
         e.apply();
+        SharedPreferences.Editor v = g.edit().putString("ultimo", d.host).putBoolean("recordar", recordar).putBoolean("auto", auto);
+        if (!hosts().contains(d.host)) v.putString("hosts", primero ? d.host : g.getString("hosts", "") + "," + d.host);
+        v.apply();
+        if (primero) completar(d.host);
     }
 
     /** Canales visibles, en orden. */
@@ -84,9 +161,9 @@ class Ajustes {
     boolean doble(int canal) { return p.getBoolean("doble" + canal, vertical(canal)); }
     boolean hd(int canal) { return p.getBoolean("hd" + canal, false); }
     /** Nombres de la ultima vez, para no esperar al DVR; null si no hay. */
-    List<String> nombres(Dvr d, int canales) {
-        String s = p.getString("nombres", "");
-        if (s.isEmpty() || !d.host.equals(p.getString("host", "")) || canales != p.getInt("canales", 0)) return null;
+    List<String> nombres(Dvr d) {
+        String s = de(d.host).getString("nombres", "");
+        if (s.isEmpty() || d.canales != de(d.host).getInt("canales", 0)) return null;
         return new ArrayList<String>(java.util.Arrays.asList(s.split("\n")));
     }
 
@@ -96,8 +173,9 @@ class Ajustes {
         p.edit().putString("nombres", s.toString()).apply();
     }
 
-    int version(String k) { return p.getInt(k, 0); }
+    int version(String k) { return g.getInt(k, 0); }
 
-    void poner(String k, int v) { p.edit().putInt(k, v).apply(); }
-    void poner(String k, boolean v) { p.edit().putBoolean(k, v).apply(); }
+    private SharedPreferences donde(String k) { return GENERALES.contains(k) ? g : p; }
+    void poner(String k, int v) { donde(k).edit().putInt(k, v).apply(); }
+    void poner(String k, boolean v) { donde(k).edit().putBoolean(k, v).apply(); }
 }

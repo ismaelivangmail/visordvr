@@ -2,6 +2,7 @@
 
 Muestra en el teléfono o la tele las cámaras de un DVR Dahua en la misma red,
 en vivo y grabadas (calendario y línea de tiempo).
+Guarda varios DVR y se conecta al que encuentre en la red, empezando por el último usado.
 
 Cada cambio en `main` genera el APK y lo publica en **Releases**. El más nuevo siempre está en:
 

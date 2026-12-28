@@ -24,7 +24,10 @@ class Dvr {
     static class ErrorClave extends Error { ErrorClave(String m) { super(m); } }
 
     String host = "", usuario = "admin", clave = "";
-    int rtsp = 554, http = 80;
+    int rtsp = 554, http = 80, canales = 0; // canales: 0 = los que diga el DVR
+    String nombre = ""; // como lo llama el usuario
+
+    String titulo() { return nombre.isEmpty() ? host : nombre; }
     // Lo que se aprende de este equipo al usarlo
     volatile boolean sinDescarga, sinEscala;
 

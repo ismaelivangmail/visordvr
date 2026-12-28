@@ -50,6 +50,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -63,11 +64,12 @@ public class Principal extends Activity {
     private boolean tele, visible;
     private float dp;
     // Conexion
-    private EditText host, usuario, clave, rtsp, http, canales;
+    private EditText host, alias, usuario, clave, rtsp, http, canales;
     private CheckBox recordar, auto;
     private TextView error;
     private Button conectar;
     private int intento;
+    private final Set<String> rechazados = new HashSet<String>(); // DVR que no aceptaron la clave: no insistir
     private boolean soloManual; // tras desconectar o una clave rechazada no se conecta por su cuenta
     // Visor
     private Dvr dvr;
@@ -88,7 +90,7 @@ public class Principal extends Activity {
         super.onCreate(b);
         vigilar();
         ajustes = new Ajustes(this);
-        Reproductor.memoria = ajustes.p;
+        Reproductor.memoria = ajustes.g;
         File[] restos = getCacheDir().listFiles(); // videos a medias de otra vez
         if (restos != null) for (File r : restos) if (r.getName().endsWith(".mp4")) r.delete();
         dp = getResources().getDisplayMetrics().density;
@@ -134,8 +136,33 @@ public class Principal extends Activity {
     @Override protected void onStart() {
         super.onStart();
         visible = true;
-        if (dvr != null) activar();
+        if (dvr != null) { activar(); revisarRed(); }
         else if (!soloManual && auto.isChecked() && clave.length() > 0 && conectar.isEnabled()) conectar(true);
+    }
+
+    /** Al volver a la app en la otra casa: si este DVR ya no esta y otro si, se cambia solo. */
+    private void revisarRed() {
+        final Dvr d = dvr;
+        final List<Dvr> l = ajustes.todos();
+        if (l.size() < 2 || !ajustes.g.getBoolean("auto", false)) return;
+        new Thread() {
+            @Override public void run() {
+                if (Buscador.responde(d, 3000)) return;
+                try { Thread.sleep(1500); } catch (InterruptedException e) { return; } // el Wi-Fi puede estar despertando
+                if (Buscador.responde(d, 3000)) return;
+                boolean otro = false;
+                for (Dvr q : l) otro |= !q.host.equals(d.host) && !q.clave.isEmpty() && Buscador.responde(q, 3000);
+                if (!otro) return;
+                ui.post(new Runnable() { @Override public void run() { if (dvr == d && visible) { salir(); conectar(true); } } });
+            }
+        }.start();
+    }
+
+    /** Cierra las camaras y vuelve a la pantalla de conexion. */
+    private void salir() {
+        panel.cerrar();
+        for (int i = 0; i < rejilla.getChildCount(); i++) rejilla.camara(i).poner(false, false);
+        formulario();
     }
 
     @Override protected void onStop() {
@@ -240,20 +267,39 @@ public class Principal extends Activity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getDecorView().setSystemUiVisibility(0);
         Dvr d = ajustes.leerDvr();
-        boolean nuevo = !ajustes.p.contains("host");
+        List<Dvr> guardados = ajustes.todos();
+        boolean nuevo = guardados.isEmpty();
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         l.setPadding(px(24), px(24), px(24), px(24));
         l.addView(texto("Conecta tu DVR", 24, TEXTO));
         l.addView(texto("Usa la IP y la cuenta con las que entras al equipo.", 14, SUAVE));
+        if (guardados.size() > 1) {
+            TextView t = texto("Tus DVR", 14, TEXTO);
+            t.setPadding(0, px(14), 0, px(4));
+            l.addView(t);
+            for (final Dvr q : guardados) {
+                Button b = boton(q.nombre.isEmpty() ? q.host : q.nombre + "  ·  " + q.host, false);
+                b.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { if (conectar.isEnabled()) { llenarFormulario(q); if (!q.clave.isEmpty()) conectar(false); } }
+                });
+                b.setOnLongClickListener(new View.OnLongClickListener() { @Override public boolean onLongClick(View v) { quitar(q); return true; } });
+                LinearLayout.LayoutParams m = new LinearLayout.LayoutParams(-1, -2);
+                m.bottomMargin = px(6);
+                l.addView(b, m);
+            }
+            l.addView(texto("Toca uno para entrar. Mantenlo presionado para quitarlo.", 13, SUAVE));
+        }
         int plano = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI;
         host = campo(l, "IP del DVR", d.host, plano);
         host.setHint("192.168.1.108");
+        alias = campo(l, "Nombre (opcional)", d.nombre, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        alias.setHint("Casa");
         usuario = campo(l, "Usuario", d.usuario, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         clave = campo(l, "Contraseña", d.clave, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         clave.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        recordar = casilla(l, "Recordar la contraseña (cifrada)", nuevo || ajustes.p.getBoolean("recordar", true));
-        auto = casilla(l, "Conectar automáticamente al abrir", nuevo || ajustes.p.getBoolean("auto", true));
+        recordar = casilla(l, "Recordar la contraseña (cifrada)", nuevo || ajustes.g.getBoolean("recordar", true));
+        auto = casilla(l, "Conectar automáticamente al abrir", nuevo || ajustes.g.getBoolean("auto", true));
         CompoundButton.OnCheckedChangeListener par = new CompoundButton.OnCheckedChangeListener() {
             @Override public void onCheckedChanged(CompoundButton c, boolean si) {
                 if (c == auto && si) recordar.setChecked(true);
@@ -277,7 +323,7 @@ public class Principal extends Activity {
         int num = InputType.TYPE_CLASS_NUMBER;
         rtsp = campo(mas, "Puerto RTSP", "" + d.rtsp, num);
         http = campo(mas, "Puerto HTTP", "" + d.http, num);
-        canales = campo(mas, "Número de cámaras (0 = automático)", "" + ajustes.p.getInt("canales", 0), num);
+        canales = campo(mas, "Número de cámaras (0 = automático)", "" + d.canales, num);
         Button abrir = boton("Puertos y número de cámaras", false);
         abrir.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { mas.setVisibility(mas.getVisibility() == View.GONE ? View.VISIBLE : View.GONE); }
@@ -298,6 +344,24 @@ public class Principal extends Activity {
         if (!d.clave.isEmpty()) conectar.requestFocus();
     }
 
+    private void llenarFormulario(Dvr d) {
+        host.setText(d.host);
+        alias.setText(d.nombre);
+        usuario.setText(d.usuario);
+        clave.setText(d.clave);
+        rtsp.setText("" + d.rtsp);
+        http.setText("" + d.http);
+        canales.setText("" + d.canales);
+    }
+
+    private void quitar(final Dvr d) {
+        new AlertDialog.Builder(this).setTitle("¿Quitar " + d.titulo() + "?")
+            .setMessage("Se borran de este equipo su cuenta y sus ajustes de cámaras. Las grabaciones del DVR no se tocan.")
+            .setPositiveButton("Quitar", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface x, int i) { ajustes.quitar(d.host); if (dvr == null) formulario(); }
+            }).setNegativeButton("Cancelar", null).show();
+    }
+
     private void fallo(String t) {
         error.setText(t);
         error.setVisibility(t.isEmpty() ? View.GONE : View.VISIBLE);
@@ -308,26 +372,44 @@ public class Principal extends Activity {
         try { return s.isEmpty() ? siVacio : Integer.parseInt(s); } catch (NumberFormatException e) { return -1; }
     }
 
+    /** solo: por su cuenta, buscando entre los guardados. Si no, con lo escrito en la pantalla. */
     private void conectar(final boolean solo) {
         ui.removeCallbacks(reintentar);
-        final Dvr d = new Dvr();
-        d.host = host.getText().toString().trim();
-        d.usuario = usuario.getText().toString().trim();
-        d.clave = clave.getText().toString();
-        d.rtsp = numero(rtsp, 554);
-        d.http = numero(http, 80);
-        final int cuantas = numero(canales, 0);
-        if (!d.host.matches("[A-Za-z0-9.-]+")) { fallo("Escribe solo la IP del DVR, por ejemplo 192.168.1.108."); return; }
-        if (d.usuario.isEmpty() || d.usuario.contains("\"")) { fallo("Escribe el usuario del DVR."); return; }
-        if (d.clave.isEmpty()) { fallo("Escribe la contraseña del DVR."); return; }
-        if (d.rtsp < 1 || d.rtsp > 65535 || d.http < 1 || d.http > 65535 || cuantas < 0 || cuantas > 64) {
-            fallo("Revisa los puertos y el número de cámaras (máximo 64).");
-            return;
+        final List<Dvr> lista = new ArrayList<Dvr>();
+        if (solo) {
+            for (Dvr q : ajustes.todos()) if (!q.clave.isEmpty() && !rechazados.contains(q.host)) lista.add(q);
+            if (lista.isEmpty()) return;
+        } else {
+            Dvr d = new Dvr();
+            d.host = Buscador.limpiar(host.getText().toString());
+            d.nombre = alias.getText().toString().trim();
+            d.usuario = usuario.getText().toString().trim();
+            d.clave = clave.getText().toString();
+            d.rtsp = numero(rtsp, 554);
+            d.http = numero(http, 80);
+            d.canales = numero(canales, 0);
+            if (!d.host.matches("[A-Za-z0-9.-]+")) { fallo("Escribe la IP del DVR, por ejemplo 192.168.1.108."); return; }
+            if (d.usuario.isEmpty() || d.usuario.contains("\"")) { fallo("Escribe el usuario del DVR."); return; }
+            if (d.clave.isEmpty()) { fallo("Escribe la contraseña del DVR."); return; }
+            if (d.rtsp < 1 || d.rtsp > 65535 || d.http < 1 || d.http > 65535 || d.canales < 0 || d.canales > 64) {
+                fallo("Revisa los puertos y el número de cámaras (máximo 64).");
+                return;
+            }
+            host.setText(d.host);
+            lista.add(d);
+            rechazados.clear();
+            // Recien instalada en la otra casa: la IP que trae puesta puede ser la del otro DVR
+            if (ajustes.hosts().isEmpty() && Ajustes.conocidos().contains(d.host))
+                for (String h : Ajustes.conocidos()) if (!h.equals(d.host)) {
+                    Dvr o = new Dvr();
+                    o.host = h; o.usuario = d.usuario; o.clave = d.clave; o.rtsp = d.rtsp; o.http = d.http; o.canales = d.canales;
+                    lista.add(o);
+                }
         }
         fallo("");
         soloManual = false;
         conectar.setEnabled(false);
-        conectar.setText("Conectando…");
+        conectar.setText(lista.size() > 1 ? "Buscando tu DVR…" : "Conectando…");
         ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(host.getWindowToken(), 0);
         final boolean guarda = recordar.isChecked(), sola = auto.isChecked();
         final int este = ++intento;
@@ -335,41 +417,43 @@ public class Principal extends Activity {
         new Thread() {
             @Override public void run() {
                 String mal = null;
-                boolean repetir = solo;
                 List<String> n = null;
+                Dvr hallado = null;
+                Set<String> no = new HashSet<String>();
                 try {
-                    new Rtsp(d).probar();
-                    n = ajustes.nombres(d, cuantas);
-                    if (n == null) n = d.nombres(cuantas);
-                    else actualizarNombres(d, cuantas);
+                    hallado = Buscador.elegir(lista, no, 3000);
+                    n = ajustes.nombres(hallado);
+                    if (n == null) n = hallado.nombres(hallado.canales);
+                    else actualizarNombres(hallado, hallado.canales);
                     // La primera vez, abrir solo los canales con camara: es mas rapido
-                    if (!ajustes.p.contains("ver") || !d.host.equals(ajustes.p.getString("host", ""))) {
-                        Set<Integer> sin = d.sinVideo();
+                    if (!ajustes.de(hallado.host).contains("ver")) {
+                        Set<Integer> sin = hallado.sinVideo();
                         for (int i = 1; sin != null && i <= n.size(); i++) if (!sin.contains(i)) activas.add(i);
                     }
-                } catch (Dvr.ErrorClave e) {
-                    mal = e.getMessage();
-                    repetir = false; // no insistir: Dahua bloquea la cuenta
                 } catch (IOException e) {
                     mal = e.getMessage();
                 } catch (RuntimeException e) {
                     mal = "No se pudo conectar: " + e;
                 }
                 final String m = mal;
-                final boolean r = repetir, rechazada = mal != null && solo && !repetir;
+                final Dvr d = hallado;
                 final List<String> l = n;
+                final Set<String> negados = no;
                 ui.post(new Runnable() {
                     @Override public void run() {
                         if (este != intento || isFinishing() || isDestroyed()) return;
                         conectar.setEnabled(true);
                         conectar.setText("Conectar");
+                        rechazados.addAll(negados); // no insistir: Dahua bloquea la cuenta
                         if (m != null) {
-                            soloManual = rechazada || !solo;
-                            fallo(m + (r ? " Vuelvo a intentar en 10 segundos." : ""));
-                            if (r && visible) ui.postDelayed(reintentar, 10000);
+                            boolean queda = false;
+                            for (Dvr q : lista) queda |= !rechazados.contains(q.host);
+                            soloManual = !solo || !queda;
+                            fallo(m + (solo && queda ? " Vuelvo a intentar en 10 segundos." : ""));
+                            if (solo && queda && visible) ui.postDelayed(reintentar, 10000);
                             return;
                         }
-                        ajustes.guardarDvr(d, cuantas, guarda, sola);
+                        ajustes.guardarDvr(d, guarda, sola);
                         dvr = d;
                         nombres = l;
                         ajustes.nombres(l);
@@ -379,6 +463,62 @@ public class Principal extends Activity {
                 });
             }
         }.start();
+    }
+
+    /** Otro de los guardados, o uno nuevo. */
+    private void cambiarDvr() {
+        final List<Dvr> l = ajustes.todos();
+        List<String> t = new ArrayList<String>();
+        List<Runnable> r = new ArrayList<Runnable>();
+        for (final Dvr q : l) {
+            final boolean este = q.host.equals(dvr.host);
+            t.add((este ? "✓ " : "") + (q.nombre.isEmpty() ? q.host : q.nombre + "  ·  " + q.host));
+            r.add(new Runnable() {
+                @Override public void run() {
+                    if (este) return;
+                    soloManual = true;
+                    salir();
+                    llenarFormulario(q);
+                    if (!q.clave.isEmpty()) conectar(false);
+                }
+            });
+        }
+        t.add("Agregar otro DVR…");
+        r.add(new Runnable() {
+            @Override public void run() {
+                Dvr n = new Dvr();
+                n.host = "";
+                n.usuario = dvr.usuario;
+                n.clave = dvr.clave; // muchas veces es la misma; se puede cambiar
+                soloManual = true;
+                salir();
+                llenarFormulario(n);
+                host.requestFocus();
+            }
+        });
+        t.add("Poner nombre a este…");
+        r.add(new Runnable() { @Override public void run() { nombrar(); } });
+        menu("Tus DVR", t, r);
+    }
+
+    private void nombrar() {
+        final EditText t = new EditText(this);
+        t.setText(dvr.nombre);
+        t.setHint("Casa");
+        t.setSingleLine();
+        t.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        FrameLayout f = new FrameLayout(this);
+        f.setPadding(px(20), px(8), px(20), 0);
+        f.addView(t);
+        new AlertDialog.Builder(this).setTitle("Nombre de " + dvr.host).setView(f).setNegativeButton("Cancelar", null)
+            .setPositiveButton("Guardar", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int i) {
+                    if (dvr == null) return;
+                    dvr.nombre = t.getText().toString().trim();
+                    ajustes.p.edit().putString("alias", dvr.nombre).apply();
+                    acomodar();
+                }
+            }).show();
     }
 
     /** Consulta los nombres sin hacer esperar; se usan la proxima vez. */
@@ -445,7 +585,7 @@ public class Principal extends Activity {
         llenar();
         ui.removeCallbacks(depurar);
         if (!ajustes.p.getBoolean("depurado", false)) ui.postDelayed(depurar, 8000);
-        if (tele && !ajustes.p.getBoolean("ayuda", false)) {
+        if (tele && !ajustes.g.getBoolean("ayuda", false)) {
             ajustes.poner("ayuda", true);
             aviso("OK amplía la cámara y luego acerca. Mantén OK para ver sus opciones.");
         }
@@ -542,7 +682,8 @@ public class Principal extends Activity {
             if (ancha) visor.addView(panel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
             else columna.addView(panel, new LinearLayout.LayoutParams(-1, -2));
         }
-        titulo.setText(rejilla.una > 0 ? nombres.get(rejilla.una - 1) : "Cámaras");
+        titulo.setText(rejilla.una > 0 ? nombres.get(rejilla.una - 1)
+            : !dvr.nombre.isEmpty() ? dvr.nombre : ajustes.hosts().size() > 1 ? dvr.host : "Cámaras");
         pantalla();
         rejilla.requestLayout();
         for (int i = 0; i < rejilla.getChildCount(); i++) rejilla.getChildAt(i).requestLayout();
@@ -561,7 +702,7 @@ public class Principal extends Activity {
         if (canal > 0) panel.abrir(ampliada(), punto); else panel.cerrar();
         final int y = canal > 0 ? 0 : desplazado;
         rollo.post(new Runnable() { @Override public void run() { rollo.scrollTo(0, y); } });
-        if (canal > 0 && !ajustes.p.getBoolean("ayudaGrabacion", false)) {
+        if (canal > 0 && !ajustes.g.getBoolean("ayudaGrabacion", false)) {
             ajustes.poner("ayudaGrabacion", true);
             aviso(tele ? "Abajo: grabaciones. OK acerca la imagen. Atrás regresa."
                 : "Arrastra la línea de tiempo para ver lo grabado. Atrás regresa a las cámaras.");
@@ -583,7 +724,7 @@ public class Principal extends Activity {
 
     boolean guardaVideos() { return Build.VERSION.SDK_INT >= 29 && !tele; }
 
-    boolean paraCompartir() { return ajustes.p.getBoolean("paraCompartir", true); }
+    boolean paraCompartir() { return ajustes.g.getBoolean("paraCompartir", true); }
     void paraCompartir(boolean si) { ajustes.poner("paraCompartir", si); }
 
     void guardado(Exportador.Resultado r) {
@@ -703,17 +844,18 @@ public class Principal extends Activity {
     }
 
     private void opciones() {
-        final boolean solo = ajustes.p.getBoolean("auto", false);
-        List<String> t = new ArrayList<String>(Arrays.asList("Elegir cámaras", "Todas en SD", "Todas en HD",
+        final boolean solo = ajustes.g.getBoolean("auto", false);
+        List<String> t = new ArrayList<String>(Arrays.asList("Cambiar de DVR", "Elegir cámaras", "Todas en SD", "Todas en HD",
             solo ? "No conectar al abrir" : "Conectar al abrir", paraCompartir() ? "Videos: para WhatsApp (cambiar)" : "Videos: originales (cambiar)", "Buscar actualizaciones", "Diagnóstico", "Desconectar"));
         List<Runnable> r = new ArrayList<Runnable>();
+        r.add(new Runnable() { @Override public void run() { cambiarDvr(); } });
         r.add(new Runnable() { @Override public void run() { elegir(); } });
         r.add(new Runnable() { @Override public void run() { calidad(false); } });
         r.add(new Runnable() { @Override public void run() { calidad(true); } });
         r.add(new Runnable() {
             @Override public void run() {
                 boolean si = !solo;
-                ajustes.guardarDvr(dvr, ajustes.p.getInt("canales", 0), si || ajustes.p.getBoolean("recordar", false), si);
+                ajustes.guardarDvr(dvr, si || ajustes.g.getBoolean("recordar", false), si);
                 aviso(si ? "La próxima vez se conectará solo. La contraseña queda guardada y cifrada." : "La próxima vez te pedirá conectar.");
             }
         });
@@ -728,10 +870,8 @@ public class Principal extends Activity {
         r.add(new Runnable() { @Override public void run() { diagnostico(); } });
         r.add(new Runnable() {
             @Override public void run() {
-                panel.cerrar();
-                for (int i = 0; i < rejilla.getChildCount(); i++) rejilla.camara(i).poner(false, false);
                 soloManual = true;
-                formulario();
+                salir();
             }
         });
         menu("Visor DVR " + Version.nombre(version()), t, r);
