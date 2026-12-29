@@ -80,6 +80,22 @@ class Ajustes {
         return l;
     }
 
+    /** El DVR es el mismo pero cambio de direccion: se lleva sus camaras, giros y formatos. */
+    void mudar(String de, String a) {
+        SharedPreferences.Editor n = de(a).edit().clear();
+        for (Map.Entry<String, ?> e : de(de).getAll().entrySet()) {
+            Object o = e.getValue();
+            if (o instanceof String) n.putString(e.getKey(), (String) o);
+            else if (o instanceof Integer) n.putInt(e.getKey(), (Integer) o);
+            else if (o instanceof Boolean) n.putBoolean(e.getKey(), (Boolean) o);
+        }
+        if (!n.putString("host", a).commit()) return;
+        StringBuilder s = new StringBuilder();
+        for (String h : hosts()) if (!h.equals(a)) s.append(s.length() > 0 ? "," : "").append(h.equals(de) ? a : h);
+        g.edit().putString("hosts", s.toString()).commit();
+        de(de).edit().clear().apply();
+    }
+
     void quitar(String host) {
         StringBuilder s = new StringBuilder();
         for (String h : hosts()) if (!h.equals(host)) s.append(s.length() > 0 ? "," : "").append(h);

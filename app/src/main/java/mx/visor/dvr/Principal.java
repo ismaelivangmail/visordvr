@@ -69,6 +69,7 @@ public class Principal extends Activity {
     private TextView error;
     private Button conectar;
     private int intento;
+    private String mudanza, mudanzaA; // direccion anterior del DVR que se va a conectar, si cambio
     private final Set<String> rechazados = new HashSet<String>(); // DVR que no aceptaron la clave: no insistir
     private boolean soloManual; // tras desconectar o una clave rechazada no se conecta por su cuenta
     // Visor
@@ -317,6 +318,11 @@ public class Principal extends Activity {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, px(48));
         p.topMargin = px(6);
         l.addView(conectar, p);
+        Button red = boton("Buscar DVR en esta red", false);
+        red.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { buscarEnRed(); } });
+        p = new LinearLayout.LayoutParams(-1, -2);
+        p.topMargin = px(12);
+        l.addView(red, p);
         final LinearLayout mas = new LinearLayout(this);
         mas.setOrientation(LinearLayout.VERTICAL);
         mas.setVisibility(View.GONE);
@@ -345,6 +351,7 @@ public class Principal extends Activity {
     }
 
     private void llenarFormulario(Dvr d) {
+        mudanza = null;
         host.setText(d.host);
         alias.setText(d.nombre);
         usuario.setText(d.usuario);
@@ -352,6 +359,94 @@ public class Principal extends Activity {
         rtsp.setText("" + d.rtsp);
         http.setText("" + d.http);
         canales.setText("" + d.canales);
+    }
+
+    // ---------- Buscar en la red ----------
+    private void buscarEnRed() {
+        final java.net.Inet4Address yo = Buscador.miDireccion();
+        if (yo == null) { aviso("Conéctate al Wi-Fi donde está el DVR y vuelve a intentar."); return; }
+        ui.removeCallbacks(reintentar);
+        intento++; // si estaba conectando por su cuenta, que no interrumpa
+        soloManual = true;
+        conectar.setEnabled(true);
+        conectar.setText("Conectar");
+        fallo("");
+        final int puerto = Math.max(1, Math.min(65535, numero(rtsp, 554)));
+        final AlertDialog v = new AlertDialog.Builder(this).setTitle("Buscando DVR en esta red").setMessage("Empezando…")
+            .setNegativeButton("Cancelar", null).setCancelable(false).show();
+        new Thread() {
+            @Override public void run() {
+                final List<Buscador.Hallado> l = Buscador.enRed(yo, puerto, new Buscador.Avance() {
+                    @Override public boolean sigue(final int p) {
+                        if (p % 5 == 0) ui.post(new Runnable() { @Override public void run() { if (v.isShowing()) v.setMessage(p + " %"); } });
+                        return v.isShowing();
+                    }
+                });
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing() || isDestroyed() || !v.isShowing()) return;
+                        v.dismiss();
+                        if (dvr == null) hallados(l, yo.getHostAddress());
+                    }
+                });
+            }
+        }.start();
+    }
+
+    private void hallados(List<Buscador.Hallado> l, String yo) {
+        if (l.isEmpty()) {
+            new AlertDialog.Builder(this).setTitle("No encontré ningún DVR").setMessage("Este equipo tiene la dirección " + yo
+                + " y revisé toda su red. Comprueba que el DVR esté encendido, con su cable de red puesto y en este mismo módem, no en una red de invitados.")
+                .setPositiveButton("Entendido", null).show();
+            return;
+        }
+        List<String> t = new ArrayList<String>();
+        List<Runnable> r = new ArrayList<Runnable>();
+        for (final Buscador.Hallado q : l) {
+            final boolean guardado = ajustes.hosts().contains(q.host);
+            t.add(q.host + "  ·  " + (q.dahua ? "DVR Dahua" : "Otro equipo con video") + (guardado ? " (guardado)" : "") + (q.rtsp ? "" : ", video en otro puerto"));
+            r.add(new Runnable() {
+                @Override public void run() {
+                    if (guardado) { llenarFormulario(ajustes.leerDvr(q.host)); entrarA(null); }
+                    else cualEs(q.host);
+                }
+            });
+        }
+        menu("Encontré " + l.size(), t, r);
+    }
+
+    /** Uno de los guardados que cambio de direccion, o uno nuevo. */
+    private void cualEs(final String nueva) {
+        final List<Dvr> l = ajustes.todos();
+        if (l.isEmpty()) { host.setText(nueva); entrarA(null); return; }
+        List<String> t = new ArrayList<String>();
+        List<Runnable> r = new ArrayList<Runnable>();
+        for (final Dvr q : l) {
+            t.add("Es " + (q.nombre.isEmpty() ? "el que estaba en " + q.host : q.nombre + " (estaba en " + q.host + ")"));
+            r.add(new Runnable() {
+                @Override public void run() {
+                    llenarFormulario(q);
+                    host.setText(nueva);
+                    entrarA(q.host);
+                }
+            });
+        }
+        t.add("Es otro DVR nuevo");
+        r.add(new Runnable() {
+            @Override public void run() {
+                alias.setText("");
+                host.setText(nueva);
+                aviso("Revisa el usuario y la contraseña, y toca Conectar.");
+            }
+        });
+        menu("¿Cuál es " + nueva + "?", t, r);
+    }
+
+    private void entrarA(String antes) {
+        mudanzaA = host.getText().toString();
+        if (clave.length() == 0) { aviso("Escribe la contraseña y toca Conectar."); mudanza = antes; return; }
+        mudanza = antes;
+        conectar(false);
     }
 
     private void quitar(final Dvr d) {
@@ -406,6 +501,7 @@ public class Principal extends Activity {
                     lista.add(o);
                 }
         }
+        final String antes = !solo && lista.get(0).host.equals(mudanzaA) ? mudanza : null;
         fallo("");
         soloManual = false;
         conectar.setEnabled(false);
@@ -422,11 +518,12 @@ public class Principal extends Activity {
                 Set<String> no = new HashSet<String>();
                 try {
                     hallado = Buscador.elegir(lista, no, 3000);
-                    n = ajustes.nombres(hallado);
+                    String perfil = antes != null ? antes : hallado.host; // si solo cambio de direccion, ya se conoce
+                    n = antes != null ? null : ajustes.nombres(hallado);
                     if (n == null) n = hallado.nombres(hallado.canales);
                     else actualizarNombres(hallado, hallado.canales);
                     // La primera vez, abrir solo los canales con camara: es mas rapido
-                    if (!ajustes.de(hallado.host).contains("ver")) {
+                    if (!ajustes.de(perfil).contains("ver")) {
                         Set<Integer> sin = hallado.sinVideo();
                         for (int i = 1; sin != null && i <= n.size(); i++) if (!sin.contains(i)) activas.add(i);
                     }
@@ -453,6 +550,8 @@ public class Principal extends Activity {
                             if (solo && queda && visible) ui.postDelayed(reintentar, 10000);
                             return;
                         }
+                        if (antes != null && !antes.equals(d.host)) ajustes.mudar(antes, d.host); // solo cuando ya se comprobo que entra
+                        mudanza = null;
                         ajustes.guardarDvr(d, guarda, sola);
                         dvr = d;
                         nombres = l;
@@ -483,6 +582,8 @@ public class Principal extends Activity {
                 }
             });
         }
+        t.add("Buscar en esta red…");
+        r.add(new Runnable() { @Override public void run() { soloManual = true; salir(); buscarEnRed(); } });
         t.add("Agregar otro DVR…");
         r.add(new Runnable() {
             @Override public void run() {
